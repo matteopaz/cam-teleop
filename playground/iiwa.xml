@@ -1,0 +1,47 @@
+<!-- Kinematics from MuJoCo Menagerie kuka_iiwa_14, BSD-3-Clause. See iiwa-LICENSE. -->
+<mujoco model="iiwa14 kinematic playground">
+  <compiler angle="radian" />
+  <default>
+    <geom type="capsule" size=".05" rgba=".73 .77 .78 1" contype="0" conaffinity="0" />
+  </default>
+  <worldbody>
+    <body name="base">
+      <geom type="cylinder" pos="0 0 .065" size=".115 .065" rgba=".24 .29 .32 1" />
+      <body name="link1" pos="0 0 0.1575">
+        <joint name="joint1" axis="0 0 1" range="-2.96706 2.96706" />
+        <geom fromto="0 0 0 0 0 0.2025" size="0.068" rgba=".67 .70 .69 1" />
+        <body name="link2" pos="0 0 0.2025" quat="0 0 1 1">
+          <joint name="joint2" axis="0 0 1" range="-2.0944 2.0944" />
+          <geom fromto="0 0 0 0 0.2045 0" size="0.07" rgba=".92 .39 .10 1" />
+          <body name="link3" pos="0 0.2045 0" quat="0 0 1 1">
+            <joint name="joint3" axis="0 0 1" range="-2.96706 2.96706" />
+            <geom fromto="0 0 0 0 0 0.2155" size="0.061" rgba=".67 .70 .69 1" />
+            <body name="link4" pos="0 0 0.2155" quat="1 1 0 0">
+              <joint name="joint4" axis="0 0 1" range="-2.0944 2.0944" />
+              <geom fromto="0 0 0 0 0.1845 0" size="0.057" rgba=".92 .39 .10 1" />
+              <body name="link5" pos="0 0.1845 0" quat="0 0 1 1">
+                <joint name="joint5" axis="0 0 1" range="-2.96706 2.96706" />
+                <geom fromto="0 0 0 0 0 0.2155" size="0.046" rgba=".67 .70 .69 1" />
+                <body name="link6" pos="0 0 0.2155" quat="1 1 0 0">
+                  <joint name="joint6" axis="0 0 1" range="-2.0944 2.0944" />
+                  <geom fromto="0 0 0 0 0.081 0" size="0.043" rgba=".92 .39 .10 1" />
+                  <body name="link7" pos="0 0.081 0" quat="0 0 1 1">
+                    <joint name="joint7" axis="0 0 1" range="-3.05433 3.05433" />
+                    <geom fromto="0 0 0 0 0 0.055" size="0.04" rgba=".67 .70 .69 1" />
+                    <geom type="box" pos="0 0 .073" size=".048 .025 .020" rgba=".19 .24 .27 1" />
+                    <geom type="box" pos="-.034 0 .122" size=".006 .015 .032" rgba=".58 .66 .67 1" />
+                    <geom type="box" pos=".034 0 .122" size=".006 .015 .032" rgba=".58 .66 .67 1" />
+                    <site name="tcp" pos="0 0 .155" />
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <keyframe>
+    <key name="home" qpos="0 .65 .65 -1.45 -1 .5 0" />
+  </keyframe>
+</mujoco>

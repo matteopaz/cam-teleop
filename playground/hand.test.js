@@ -23,6 +23,10 @@ test('each fit replaces the whole surface in Z-up meters with no simulation step
       assert.deepEqual(Array.from(hand.pose(packed)),
         vertices.flatMap(([x, y, z]) => [x / 1000, z / 1000, -y / 1000]));
     }
+    for (const vertices of [bent, Float32Array.from(bent.flat())]) {
+      assert.deepEqual(Array.from(hand.pose(vertices, 'calibrated_workspace')),
+        bent.flat().map(value => value / 1000));
+    }
   } finally {
     hand.dispose();
   }

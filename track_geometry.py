@@ -86,6 +86,7 @@ class Rectification:
             r, t = r.T, -r.T @ t
         baseline = -r.T @ t
         self.baseline_mm = np.linalg.norm(baseline)
+        self.baseline_midpoint_mm = baseline / 2
         # Positive disparity with wide always serving as the model's reference eye.
         x = _unit(baseline)
         forward = np.array([0., 0., 1.]) + r[2, :]

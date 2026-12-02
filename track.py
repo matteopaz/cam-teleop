@@ -14,10 +14,12 @@ from time import perf_counter
 import numpy as np
 
 from hand_model import HandModel
+from one_euro import HandPoseFilter
 from stereo_backends import StereoMatcher
 from track_geometry import Rectification, StereoRegion, filter_hand_disparity, fit_pose, registered_vertices_mm
 from track_io import NV12View, live, nv12_views, replay, rgb_views
 from viewer import prioritize_video_thread
+from workspace_calibration import WorkspaceCalibration
 
 WIDE = 'AVCaptureDeviceTypeBuiltInWideAngleCamera'
 
@@ -54,12 +56,16 @@ class Tracker:
         self.stereo_hand_pixels = stereo_hand_pixels
         self.rect = None
         self.rect_key = None
+        self.workspace = WorkspaceCalibration()
+        self.pose_filter = HandPoseFilter()
         self.reset()
 
     def reset(self):
+        self.pose_filter.reset()
         self.last_stereo_pose = None
         self.last_pts = None
         self.rig = None
+        self.workspace.reset_stream()
 
     def process(self, meta, planes, preview=False):
         return self.finish(self.observe(self.prepare(meta, planes)), preview)
@@ -146,7 +152,10 @@ class Tracker:
         view = meta['views'][wide]
         pts = view['pts'][0] / view['pts'][1]
         rig = (meta.get('model'), tuple(cameras), meta['T_1_from_0_mm'])
+        if self.rig is not None and (self.rig != rig or pts < self.last_pts):
+            self.workspace.reset_stream()
         if self.rig != rig or self.last_pts is None or not 0 < pts - self.last_pts < 0.5:
+            self.pose_filter.reset()
             self.last_stereo_pose = None
         self.rig, self.last_pts = rig, pts
         prior = stereo_field.result() if stereo_field is not None else None
@@ -201,13 +210,18 @@ class Tracker:
             rank = {'weak': 0, 'model_dependent': 1, 'supported': 2}
             method = max(available, key=lambda name: rank[fits[name]['confidence']['position']])
             result['placement_method'] = method
+        self.workspace.update(meta, result, wide_distortion, pts)
+        if available:
             fit = fits[method]
             self.last_stereo_pose = {'palm_mm': fit['palm_mm'], 'orientation': fit['orientation'],
                                      'sequence': result['sequence']}
+            if 'workspace' in fit:
+                self.last_stereo_pose['workspace'] = {k: fit['workspace'][k] for k in ('palm_mm', 'orientation')}
         elif hand is None:
             self.last_stereo_pose = None
         elif self.last_stereo_pose is not None:
             result['held_stereo_pose'] = self.last_stereo_pose
+        hand = self.pose_filter.apply(result, hand, self.hand, pts, self.include_mesh)
         end = perf_counter()
         timing['tracking_total'] = round((end - start) * 1000, 2)
         if 'host_timing_ms' in meta:
@@ -339,7 +353,7 @@ def main():
         preview = None
         if args.preview_port is not None:
             from track_preview import Preview
-            preview = stack.enter_context(Preview(args.preview_port))
+            preview = stack.enter_context(Preview(args.preview_port, tracker.workspace, tracker.pose_filter.settings))
         def publish(observation, field):
             result, display = tracker.finish(observation, preview is not None, field)
             line = json.dumps(result, separators=(',', ':'), allow_nan=False)

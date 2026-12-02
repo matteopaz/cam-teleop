@@ -299,7 +299,8 @@ def _compile_wilor(model, detector):
             vertices, _ = model.mano(**params)
             refined = model.refine_net(image_features, vertices, camera, mano_features,
                                        mx.full((1, 2), model.FOCAL_LENGTH))
-            return _wilor_articulation(refined, model.mano)
+            joints, surface = _wilor_articulation(refined, model.mano)
+            return joints, surface, refined['global_orient'].reshape(3, 3), refined['hand_pose'].reshape(15, 3, 3)
         return run
 
     full_graph, sparse_graph = pose_graph(full_backbone), pose_graph(sparse_backbone)
@@ -318,7 +319,8 @@ def _load_wilor(ckpt, means, detector=None):
     mx.clear_cache()
     recommended = mx.device_info()['max_recommended_working_set_size']
     mx.set_wired_limit(min(mx.get_active_memory(), recommended // 4))
-    return detect, articulate, np.asarray(model.mano.faces, dtype=np.int32)
+    return (detect, articulate, np.asarray(model.mano.faces, dtype=np.int32),
+            np.asarray(model.mano.lbs_weights), np.asarray(model.mano.parents))
 
 
 class HandModel:
@@ -339,12 +341,13 @@ class HandModel:
             self.cpu_detector = CoreMLDetector() if package_path().is_dir() else None
             if self.cpu_detector:
                 self.regressor = WiLoRWorker(ckpt, means)
-                self.faces = self.regressor.faces
+                self.faces, self.skin_weights, self.bone_parents = self.regressor.geometry
                 self.name = 'wilor-coreml-mlx'
             else:
                 from wilor_mlx.detector import HandDetector
                 detector = HandDetector.from_pretrained(str(detector_path))
-                self.detect, self.articulate, self.faces = _load_wilor(ckpt, means, detector)
+                (self.detect, self.articulate, self.faces, self.skin_weights,
+                 self.bone_parents) = _load_wilor(ckpt, means, detector)
                 self.name = 'wilor-mlx-mixed'
         elif model in FAH_NAMES:
             missing = _fah_missing(model)
@@ -357,6 +360,9 @@ class HandModel:
             self.model = fah.load(FAH_NAMES[model], mode="image", mesh="mano", device="mps",
                                   weights=str(weights), sam3d=str(sam), mano_dir=str(mano),
                                   coreml=model == "fah-l", dtype="float32")
+            from fah.mano_procrustes import ManoProcrustes
+            self.parts = ManoProcrustes(str(mano))
+            self.skin_weights, self.bone_parents = self.parts.W, self.parts.parents
             self.faces = np.asarray(self.model.faces, dtype=np.int32)
             self.name = model + ("-coreml" if "pose_coreml" in self.model.args else "-mps")
         else:
@@ -399,7 +405,7 @@ class HandModel:
                 crop = _sample_crop(image, *box, 256)
                 articulation = self.articulate(crop, full=requires_full_hand(rgb, detection))
                 mx.eval(articulation)
-            joints, vertices = (np.asarray(a, dtype=np.float64) for a in articulation)
+            joints, vertices, root_rotation, finger_rotations = (np.asarray(a, dtype=np.float64) for a in articulation)
             if not np.isfinite(joints).all() or not np.isfinite(pixels).all():
                 return None
             t = _wilor_translation(joints, pixels, K)
@@ -431,8 +437,11 @@ class HandModel:
             pixels = cv2.projectPoints(unit_rays, zero, zero, K, D)[0].reshape(-1, 2)
         elif can_project:
             uv = _project(vertices, K)
-        return dict(model=self.name, score=float(score), joints=joints, joints2d=pixels,
+        hand = dict(model=self.name, score=float(score), joints=joints, joints2d=pixels,
                     vertices=vertices, uv=uv, faces=self.faces)
+        if self.kind == "wilor":
+            hand.update(root_rotation=root_rotation, finger_rotations=finger_rotations)
+        return hand
 
 
 if __name__ == "__main__":

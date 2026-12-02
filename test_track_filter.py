@@ -54,6 +54,7 @@ class FilterIntegrationTest(unittest.TestCase):
             matcher.side_effect = [Mock(compute=Mock(return_value=raw)) for _ in range(2)]
             rig.return_value.prepare.return_value = crop
             tracker = Tracker('auto',['classical','neural'], stereo_hand_pixels=0)
+            tracker.pose_filter.settings.update({'enabled': False})  # This fixture supplies disparity only.
             result, display = tracker.process(meta,None,preview=True)
         model.return_value.estimate.assert_called_once()
         self.assertEqual(quality.call_count,2)
@@ -78,6 +79,7 @@ class FilterIntegrationTest(unittest.TestCase):
             model.return_value.estimate.side_effect = [{'score': .9}] * 3 + [None, {'score': .9}]
             rig.return_value.prepare.return_value = crop
             tracker = Tracker('auto', ['classical'], stereo_hand_pixels=0)
+            tracker.pose_filter.settings.update({'enabled': False})  # Exercise the raw placement history.
             results = []
             for sequence in range(5):
                 view['pts'] = [sequence, 30]

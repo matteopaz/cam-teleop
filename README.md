@@ -28,7 +28,7 @@ By default the sender transmits complete pairs from the same AVFoundation synchr
 
 Run python3 -m unittest for the receiver framing and truncation test. On hardware, run python3 receive.py --once to see both timestamps and calibration, then run continuously to measure throughput and test unplug/replug.
 
-Each pair includes pitchDeg, rear-camera elevation above the horizon in degrees, for either landscape orientation. Level is 0, straight up is +90, straight down is -90. Core Motion fuses gyro and accelerometer data; no compass or startup zeroing is needed. motionOffsetMs is the selected motion sample time minus the frame time on the host clock. Both fields are null when no sample is within 50 ms. Video delivery does not wait for motion.
+Each pair includes `pitchDeg`, rear-camera elevation above the horizon in degrees, for either landscape orientation. Level is 0, straight up is +90, straight down is -90. Core Motion fuses gyro and accelerometer data. The same sample supplies `gravityCamera`, the downward unit vector in native wide-camera axes. `motionOffsetMs` gives the sample time minus the exposure time on the host clock. All three fields are null when the nearest sample is more than 50 ms away.
 
 ## Wide-camera right-hand tracking
 
@@ -38,6 +38,18 @@ Use the tracking environment in this directory. With the camera viewer already s
 
 Open http://127.0.0.1:8767 for the preview. The yellow skeleton shows the wide-view detector and the colored skeleton shows the registered result. The disparity panel shows the quality-filtered whole-hand map. Dark pixels have no accepted measurement. White points mark a subsample used for registration. The latest machine-readable result is available at http://127.0.0.1:8767/pose.json. Without a right-hand detection the result reports `no_right_hand`. Live mode processes the newest decoded pair and replay processes every saved pair.
 
+### Calibrate the workspace
+
+Open [Workspace calibration](http://127.0.0.1:8767/calibrate) and select **Start calibration**. Keep the phone mounted during the gestures.
+
+1. Center your right palm in the wide-camera feed. The target lies **750 mm from the midpoint between the two optical centers**, along the common forward normal used for stereo rectification. The preview centers the reticle on this point and applies the same crop to the camera image and palm marker. The white dot marks your measured palm. Red arcs ask you to move farther away, blue arcs ask you to move closer, and a closed green circle marks the target depth band. Centering accepts a lateral error up to 45 mm and a depth error up to 35 mm.
+2. Point your fingers forward, face your palm toward the floor and hold still. The tracker integrates the signed palm normal over 1.25 seconds of supported stereo tracking. It checks palm tilt against gravity (within 25°), finger extension, and stability of the palm position and orientation.
+3. Move straight forward at least 10 cm, then turn aside or draw back. The tracker learns the stroke direction from measured palm positions. A sustained departure from that line ends acquisition. The fit uses the straight portion, excluding the departure. An early turn or prolonged tracking loss prompts another attempt.
+
+The geometric target at the start of the flat hold is workspace zero. The measured stroke sets **+Y**. The averaged palm-down normal sets **−Z** after projection perpendicular to the stroke, and **+X** follows the right-hand rule. Each exposure's synchronized Core Motion gravity rotates its measurements into the hold's tilt reference. The transform assumes a stationary baseline midpoint and camera heading. Recalibrate after translating or turning the mount. Older recordings and phone builds carrying only `pitchDeg` use upright landscape image axes for pitch correction.
+
+After success, `/pose.json` and the tracker JSONL contain a row-major homogeneous `T_workspace_from_camera_mm`. It maps native wide-camera points into the calibrated frame. Each valid stereo method publishes its transformed `palm_mm`, `joints_mm`, `orientation`, and optional `vertices_mm` under `workspace`. The playground also uses these axes and shows the origin. A frame missing fresh motion data omits the calibrated transform and pose. Calibration belongs to the running tracker and resets on a camera disconnect, rig change, or capture-clock restart.
+
 ### Floating hand playground
 
 Install the browser dependencies once from this directory, then start the tracking preview.
@@ -45,9 +57,15 @@ Install the browser dependencies once from this directory, then start the tracki
     npm ci --prefix playground
     .venv-track/bin/python track.py --live --stereo classical --preview-port 8767
 
-Open [Hand playground](http://127.0.0.1:8767/playground) in Chrome. Hold your right hand in view of both cameras. The default viewpoint is 0.60 m along the wide camera’s optical axis, looking back at the lens with image-up vertical. Start with your hand about 0.40 m from the phone. Drag to orbit, scroll to zoom out as far as needed, and use **Reset view** to restore the 0.60 m viewpoint.
+Open [Hand playground](http://127.0.0.1:8767/playground) in Chrome. Hold your right hand in view of both cameras. Before calibration, the viewpoint is 0.60 m along the wide camera’s optical axis, looking back at the lens with image-up vertical. The calibrated view looks toward the workspace origin with +Z up. Drag to orbit, scroll to zoom, and use **Reset view** to restore the current frame's home viewpoint.
 
 The playground receives fitted vertices over a persistent binary stream. Each connection receives the triangle indices once and receives them again if topology changes. For each detected hand, the browser writes its current articulated surface directly to MuJoCo mocap positions in meters and calls `mj_forward`. The renderer draws the resulting flex surface. Simulation time stays fixed. Weak stereo fits stay visible. While the hand remains detected, an empty cloud keeps the last stereo placement and updates the fingers. Before the first measurement, the playground shows the articulation at a labeled 400 mm display anchor. Losing the hand clears that anchor history. The playground also works with the replay preview and obtains the mesh independently of the `--mesh` JSONL option. With `--stereo both`, it prefers a supported fit and breaks ties in favor of classical stereo.
+
+### Tune hand-pose smoothing
+
+The **One Euro filter** panel has two sliders shared by palm position, palm rotation, and every finger joint. Lower **Minimum cutoff** for a steadier hold, or raise it for a quicker response to small movements. Raise **Speed response** to follow fast motion more closely. The starting values are 5 Hz and 15. The speed term treats a 10 cm/s translation and a 1 rad/s rotation equally. Each joint uses its own measured speed. **Filter hand pose** toggles raw comparison and **Reset tuning** restores the starting values. Changes take effect on the next capture and last for the tracker session.
+
+The tracker updates once per accepted camera frame using its capture timestamp. It interpolates angular corrections on SO(3) and applies the filtered finger rotations through the hand's kinematic chain and skin weights. Weak stereo gets less weight in the palm update. During empty stereo frames the last measured palm placement can be held while the current finger pose continues to update. A lost hand, rig change, or capture discontinuity clears filter history. The selected output lives in `pose_estimate` in `/pose.json` and JSONL. Per-method fits retain their raw measurements.
 
 ### Profile the live playground
 
@@ -81,7 +99,7 @@ On Apple silicon, WiLoR's original detector uses Core ML on the CPU and Neural E
 
 A visible-surface depth buffer associates disparity samples with the predicted mesh. A shared filter checks stereo overlap and depth consistency within and across the visible digits. Per-method JSON includes rejection counts in `disparity_quality`. WiLoR drives MANO skinning from the current joint rotations and shape. Each surviving stereo pixel pairs a triangulated 3D point with a point on that palm-local surface. Robust weighted rigid alignment fits three translations and three rotations in millimeters. The monocular pose seeds the fit and resolves unobservable axes on degenerate clouds. Every nonempty filtered cloud returns a placement, including weak fits. A coherent background match can therefore produce an incorrect placement.
 
-All output positions use **millimeters in the native wide-camera frame**, with x right, y down, z forward. The palm center is the mean of the wrist and four non-thumb MCP joints. `orientation` is a rotation matrix whose columns are the little-to-index direction, the orthogonalized wrist-to-knuckles direction, and their right-handed cross product. `model_rotation` rotates this frame's camera-oriented model offsets into the registered pose. A valid fit means a transform was computed. Confidence labels describe geometric support. Diagnostics include the number of measured points, the inlier fraction and the median 3D residual. With an empty cloud the method reports no measured pose, and the optional top-level `held_stereo_pose` identifies the last placement used for display. The timing fields use the clock of the device that measured the stage. `tracking_total` measures Mac processing once the decoded pair is available.
+The original per-method positions use **millimeters in the native wide-camera frame**, with x right, y down, z forward. The palm center is the mean of the wrist and four non-thumb MCP joints. `orientation` is a rotation matrix whose columns are the little-to-index direction, the orthogonalized wrist-to-knuckles direction, and their right-handed cross product. `model_rotation` rotates this frame's camera-oriented model offsets into the registered pose. A valid fit means a transform was computed. Confidence labels describe geometric support. Diagnostics include the number of measured points, the inlier fraction and the median 3D residual. With an empty cloud the method reports no measured pose, and the optional top-level `held_stereo_pose` identifies the last placement used for display. The timing fields use the clock of the device that measured the stage. `tracking_total` measures Mac processing once the decoded pair is available.
 
 The tracker accepts finite positive disparities anywhere the two rectified images overlap. Very distant hands produce small disparities, making depth increasingly uncertain. Factory stream calibration provides per-frame intrinsics and relative pose. To apply measured lens distortion, pass `--distortion coefficients.json`, containing two OpenCV distortion-coefficient arrays in the original wire eye order. Stereo validity depends on residual vertical misalignment and on both cameras seeing the surface.
 
@@ -107,6 +125,10 @@ Check residual vertical alignment on a stereo checkerboard recording. Supply the
 
     .venv-track/bin/python check_rectification.py --replay board.stereo --cols 9 --rows 6
 
-## Proposed robot control timing
+## Simulated robot arm
 
-Vision would update a shared hand-pose estimate as camera observations become available. Each estimate would carry its capture timestamp. Differential IK would read the latest estimate on an independent, fixed-rate control loop, so variation in frame processing time would not set the robot command cadence. The control rate and behavior when observations become stale are open design choices.
+Open [Robot arm](http://127.0.0.1:8767/playground/arm) from the tracking preview or hand playground. A seven-axis KUKA iiwa 14 follows changes in your palm position and orientation from the first supported pose. After a dropout or frame change, tracking resumes relative to the current gripper pose. The larger axes show the target and the smaller axes show the tool. Select **Test reach** to tune a repeatable position-and-orientation step without a hand. **Reset arm** repeats it from home.
+
+The controller minimizes squared tool-velocity error plus `λ² ‖q̇‖² − C ∇w(q)·q̇`, with Yoshikawa manipulability `w = √det(JJᵀ)` computed from the tool Jacobian in meters and radians. The rotation weight scales both sides of the angular tracking residual. Joint velocity and next-step position limits are enforced in the solve. **Prioritize tracking** first solves the damped tracking problem, then increases manipulability along joint motions that preserve the achieved twist. Turn it off to use the weighted objective directly. Set **Manipulability weight C** to zero for the damped baseline.
+
+All controller tuning is live and local to the tab. The control timer defaults to 100 Hz independently of camera updates and drawing. Weak, missing, or expired measurements hold the joints. Optional feedforward uses consecutive capture timestamps. This playground integrates commanded joint velocities kinematically. Its reach times exclude actuator dynamics and collision planning. The [arm kinematics](playground/iiwa.xml) are adapted from MuJoCo Menagerie under the [included license](playground/iiwa-LICENSE).

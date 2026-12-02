@@ -10,7 +10,7 @@
     :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; color: #e7ebe8;
       background: #151c20; }
     * { box-sizing: border-box; }
-    body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; }
+    body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(120px, 1fr) auto auto; }
     header, footer { padding: 14px clamp(16px, 3vw, 42px); display: flex; align-items: center;
       justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; background: #1a2125; }
     header { border-bottom: 1px solid #364044; }
@@ -35,23 +35,62 @@
     #status.live::before { background: #83dbb4; }
     #depth { font-variant-numeric: tabular-nums; }
     @media (max-width: 580px) { .brand, .gestures { display: none; } header, footer { padding: 12px; } }
+    #tuning { border-top: 1px solid #364044; background: #1a2125; padding: 8px clamp(16px, 3vw, 42px); }
+    #tuning summary { width: fit-content; cursor: pointer; font-weight: 550; }
+    #filter-controls { max-width: 1000px; padding: 8px 0 4px; }
+    .filter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+    .filter-actions button { font-size: 12px; }
+    #filter-error { color: #ffb897; }
+    #filter-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px;
+      max-width: 680px; border: 0; margin: 10px 0 0; padding: 0; min-width: 0; }
+    #filter-parameters label { display: grid; grid-template-columns: 1fr auto; align-items: baseline; font-size: 13px; }
+    #filter-parameters output { font-variant-numeric: tabular-nums; color: #b1bdbd; }
+    #filter-parameters input { grid-column: 1 / -1; width: 100%; margin: 4px 0 2px; }
+    #tuning input { accent-color: #83dbb4; }
+    #tuning p { font-size: 12px; color: #b1bdbd; }
+    @media (max-width: 580px) {
+      #filter-controls { max-height: 36dvh; overflow-y: auto; }
+      #filter-parameters { grid-template-columns: 1fr; }
+    }
   </style>
   <script type="importmap">{"imports":{"three":"/playground/three.module.js"}}</script>
 </head>
 <body>
   <header>
     <div><span class="brand">CamTeleop</span><h1>Hand playground</h1></div>
-    <a href="/">Tracking preview</a>
+    <div><a href="/playground/arm">Robot arm</a><a href="/calibrate">Calibrate workspace</a><a href="/">Tracking preview</a></div>
   </header>
   <main>
     <canvas aria-label="Three-dimensional view of your fitted right hand"></canvas>
     <div id="notice" role="status"><h2 id="message">Opening playground…</h2><p id="detail"></p></div>
   </main>
+  <details id="tuning" open>
+    <summary>One Euro filter</summary>
+    <div id="filter-controls">
+      <div class="filter-actions">
+        <label><input type="checkbox" id="filter-enabled" disabled> Filter hand pose</label>
+        <button type="button" id="filter-defaults" disabled>Reset tuning</button>
+        <span id="filter-error" role="status"></span>
+      </div>
+      <fieldset id="filter-parameters" aria-label="Hand filter parameters" disabled>
+        <label for="min_cutoff">Minimum cutoff <output id="cutoff-value" for="min_cutoff"></output>
+          <input id="min_cutoff" type="range" step="0.1">
+        </label>
+        <label for="beta">Speed response <output id="beta-value" for="beta"></output>
+          <input id="beta" type="range" step="0.1">
+        </label>
+      </fieldset>
+      <p>Lower the cutoff for a steadier hold. Raise the speed response for faster motion.</p>
+    </div>
+  </details>
   <footer>
     <div><span id="status">Starting MuJoCo</span><span id="depth"></span></div>
     <div><span class="gestures">Drag to orbit · Scroll to zoom</span><button type="button" id="reset">Reset view</button></div>
   </footer>
   <script type="module">
+    import('/playground/filter-controls.js').then(ui => ui.startFilterControls()).catch(() => {
+      document.querySelector('#filter-error').textContent = 'Filter controls unavailable. Reload to reconnect.';
+    });
     import('/playground/app.js').then(app => app.start()).catch(error => {
       document.querySelector('#notice').hidden = false;
       document.querySelector('#message').textContent = 'Couldn’t open playground';

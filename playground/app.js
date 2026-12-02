@@ -8,6 +8,7 @@ const states = {
   waiting: ['Waiting for tracking', 'Waiting for a camera frame', ''],
   no_right_hand: ['Searching', 'Show your right hand', 'Keep it in view of both rear cameras.'],
   no_stereo_fit: ['Searching', 'Finding stereo depth', ''],
+  no_pitch: ['Waiting for pitch', 'Waiting for phone motion', 'Workspace tracking resumes with the next synchronized motion sample.'],
   disconnected: ['Disconnected', 'Waiting for the tracker', 'Reconnecting automatically.'],
   tracking: ['Tracking', '', ''],
   weak_stereo: ['Weak stereo fit', '', ''],
@@ -39,6 +40,9 @@ export async function start() {
   grid.rotation.x = Math.PI / 2;
   grid.position.z = -0.18;
   scene.add(grid);
+  const axes = new THREE.AxesHelper(.10);
+  axes.visible = false;
+  scene.add(axes);
   const fill = new THREE.HemisphereLight(0xfff5e8, 0xa6c4d0, 1.7);
   fill.position.set(0, 0, 1);
   scene.add(fill);
@@ -54,6 +58,7 @@ export async function start() {
   scene.add(surface);
   let hand;
   let state = 'waiting';
+  let workspaceView = false;
   const frustum = new THREE.Frustum();
   const projection = new THREE.Matrix4();
   const notice = document.querySelector('#notice');
@@ -74,7 +79,7 @@ export async function start() {
     camera.updateMatrixWorld();
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projection);
-    const outside = surface.visible && !frustum.intersectsBox(surface.geometry.boundingBox);
+    const outside = surface.visible && surface.geometry.boundingBox && !frustum.intersectsBox(surface.geometry.boundingBox);
     const [label] = states[state];
     const [, title, hint] = states[outside ? 'outside' : state];
     status.textContent = label;
@@ -104,10 +109,19 @@ export async function start() {
     const depthLabel = state === 'unlocated' ? 'Display anchor' : state === 'held' ? 'Last depth' : 'Palm depth';
     depth.textContent = surface.visible ? `${depthLabel} ${Math.round(packet.palm_depth_mm)} mm` : '';
     if (surface.visible) {
+      const calibrated = packet.frame === 'calibrated_workspace';
+      if (calibrated !== workspaceView) {
+        workspaceView = calibrated;
+        axes.visible = calibrated;
+        camera.position.set(0, calibrated ? -.48 : .60, calibrated ? .22 : 0);
+        controls.target.set(0, calibrated ? 0 : .40, 0);
+        controls.update();
+        controls.saveState();
+      }
       const vertices = packet.vertices_mm;
       if (!hand?.matches(vertices, packet.triangles)) {
         hand?.dispose();
-        hand = new FittedHand(mj, vertices, packet.triangles);
+        hand = new FittedHand(mj, vertices, packet.triangles, packet.frame);
         surface.geometry.dispose();
         surface.geometry = new THREE.BufferGeometry();
         surface.geometry.setIndex(new THREE.BufferAttribute(packet.triangles, 1));
@@ -115,7 +129,7 @@ export async function start() {
           new Float32Array(vertices.length), 3).setUsage(THREE.DynamicDrawUsage));
       }
       const positions = surface.geometry.getAttribute('position');
-      positions.array.set(hand.pose(vertices));
+      positions.array.set(hand.pose(vertices, packet.frame));
       positions.needsUpdate = true;
       surface.geometry.computeVertexNormals();
       surface.geometry.computeBoundingBox();

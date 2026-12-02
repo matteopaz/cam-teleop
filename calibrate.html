@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Workspace calibration · CamTeleop</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui,sans-serif; color: #ebf1ef; background: #11181b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { display: flex; justify-content: space-between; gap: 1rem; align-items: center; border-bottom: 1px solid #344146; padding: .9rem 4vw; }
+    header strong { font-weight: 580; }
+    nav { display: flex; gap: 1rem; }
+    a { color: #c0d4cf; text-underline-offset: .2em; }
+    main { width: min(1320px, 94%); margin: clamp(1.25rem, 4vw, 5rem) auto; display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(240px, 1fr); gap: clamp(1.25rem, 3vw, 3rem); align-items: center; }
+    figure { margin: 0; }
+    .camera { aspect-ratio: 16/9; background: #080d0f; border: 1px solid #344146; border-radius: .6rem; overflow: hidden; display: grid; place-items: center; }
+    .camera > * { grid-area: 1/1; }
+    img { width: 100%; height: 100%; object-fit: contain; }
+    figcaption { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: .6rem; }
+    figcaption, #step, #hint, #waiting { color: #a6b9b5; }
+    #step { font-size: .85rem; }
+    h1 { font-size: clamp(1.65rem, 3vw, 2.4rem); font-weight: 570; letter-spacing: -.035em; line-height: 1.1; margin: .45rem 0 .75rem; }
+    p { margin: .5rem 0; }
+    #hint { min-height: 1.5em; }
+    #retry { color: #ffd39d; }
+    #reading { font-variant-numeric: tabular-nums; font-size: .88rem; }
+    progress { width: 100%; height: .5rem; accent-color: #8cddbc; margin: 1rem 0 .6rem; }
+    button { background: #a0e2c5; color: #10271e; font: inherit; font-weight: 560; border: 0; border-radius: .35rem; padding: .55rem 1rem; margin-top: .7rem; cursor: pointer; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #8ebcff; outline-offset: 3px; }
+    [hidden] { display: none; }
+    @media (max-width: 780px) { main { grid-template-columns: 1fr; } header { flex-wrap: wrap; } }
+  </style>
+</head>
+<body>
+  <header><strong>CamTeleop</strong><nav><a href="/">Tracking preview</a><a href="/playground">Hand playground</a></nav></header>
+  <main>
+    <figure>
+      <div class="camera"><img id="feed" alt="Wide camera with target reticle and tracked palm marker" hidden><span id="waiting">Waiting for a camera frame…</span></div>
+      <figcaption><span>Wide camera</span><output id="reading"></output></figcaption>
+    </figure>
+    <section aria-labelledby="title">
+      <div id="step"></div><h1 id="title">Workspace calibration</h1>
+      <p id="instruction">Center your right hand, hold it flat, then move it forward.</p>
+      <p id="retry" role="status" hidden></p>
+      <progress id="progress" value="0" max="1" aria-label="Calibration step progress" hidden></progress>
+      <p id="hint" role="status"></p>
+      <button type="button" id="start">Start calibration</button>
+    </section>
+  </main>
+  <script>
+    const steps = {
+      idle: ['', 'Workspace calibration', 'Center your right hand, hold it flat, then move it forward.'],
+      center: ['Step 1 of 3', 'Find the center', 'Bring the white palm marker into the reticle at 75 cm. Red means too close. Blue means too far. The arcs meet at the target depth.'],
+      palm: ['Step 2 of 3', 'Hold your palm flat', 'Point your fingers forward with your palm facing the floor. Hold still while the bar fills.'],
+      forward: ['Step 3 of 3', 'Move straight forward', 'Slide your palm in the direction your fingers point for at least 10 cm. Then turn aside or draw back to finish.'],
+      ready: ['', 'Workspace calibrated', 'Forward is +Y and palm-down is −Z. The center target is the workspace origin.']
+    };
+    const el = id => document.getElementById(id);
+    const feed = el('feed'), waiting = el('waiting'), start = el('start');
+    let url, etag = '', lastImage = 0, requestId = 0;
+    function show(state) {
+      const [step, title, instruction] = steps[state.stage];
+      el('step').textContent = step;
+      el('title').textContent = title;
+      el('instruction').textContent = instruction;
+      el('hint').textContent = state.message;
+      el('retry').hidden = !state.retry_reason;
+      el('retry').textContent = state.retry_reason || '';
+      const progress = el('progress');
+      progress.hidden = !step;
+      progress.value = state.progress;
+      start.textContent = state.stage === 'idle' ? 'Start calibration' : 'Restart calibration';
+      const readings = [];
+      if (state.depth_mm != null) readings.push('Depth ' + (state.depth_mm / 10).toFixed(1) + ' cm');
+      if (state.pitch_deg != null) readings.push('Pitch ' + state.pitch_deg.toFixed(1) + '°');
+      if (state.palm_tilt_deg != null) readings.push('Palm tilt ' + Math.round(state.palm_tilt_deg) + '°');
+      if (state.travel_mm != null) readings.push('Stroke ' + (state.travel_mm / 10).toFixed(1) + ' cm');
+      if (state.palm_workspace_mm) readings.push('XYZ ' + state.palm_workspace_mm.map(Math.round).join(' / ') + ' mm');
+      el('reading').textContent = readings.join('   ·   ');
+    }
+    function noImage(text) {
+      feed.hidden = true;
+      waiting.textContent = text;
+      waiting.hidden = false;
+      el('reading').textContent = '';
+    }
+    start.onclick = async () => {
+      start.disabled = true;
+      ++requestId;
+      try {
+        const response = await fetch('/calibration/start', {method: 'POST'});
+        if (!response.ok) throw Error();
+        show(await response.json());
+        etag = '';
+      } catch { el('hint').textContent = 'Could not start calibration. Check the tracker connection.'; }
+      finally { start.disabled = false; }
+    };
+    async function watch() {
+      for (;;) {
+        const id = requestId;
+        try {
+          const response = await fetch('/calibration/frame.jpg', {headers: {'If-None-Match': etag}, cache: 'no-store'});
+          const blob = response.status === 200 ? await response.blob() : null;
+          if (id === requestId && !start.disabled) {
+            const state = JSON.parse(response.headers.get('X-Calibration'));
+            show(state);
+            if (blob) {
+              if (url) URL.revokeObjectURL(url);
+              feed.src = url = URL.createObjectURL(blob);
+              feed.hidden = false;
+              waiting.hidden = true;
+              etag = response.headers.get('ETag');
+              lastImage = performance.now();
+            } else if (response.status === 204 || performance.now() - lastImage > 1500) {
+              noImage('Waiting for a fresh camera frame…');
+            }
+          }
+        } catch { noImage('Waiting for the tracker to reconnect…'); }
+        await new Promise(resolve => setTimeout(resolve, 75));
+      }
+    }
+    watch();
+  </script>
+</body>
+</html>

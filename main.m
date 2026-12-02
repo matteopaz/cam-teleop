@@ -232,6 +232,7 @@ static BOOL writeAll(int fd,const void *bytes,size_t len) {
 }
 - (void)addPitchTo:(NSMutableDictionary *)meta hostTime:(double)frame {
     meta[@"pitchDeg"]=NSNull.null;
+    meta[@"gravityCamera"]=NSNull.null;
     meta[@"motionOffsetMs"]=NSNull.null;
     if (!isfinite(frame)) return;
     CMDeviceMotion *nearest=nil;
@@ -242,6 +243,8 @@ static BOOL writeAll(int fd,const void *bytes,size_t len) {
     if (!nearest || fabs(nearest.timestamp-frame)>0.05) return;
     CMAcceleration g=nearest.gravity;
     meta[@"pitchDeg"]=@(cameraPitchDegrees(g.x,g.y,g.z));
+    // Unrotated rear image: right is device -Y, down is -X, forward is -Z.
+    meta[@"gravityCamera"]=@[@(-g.y), @(-g.x), @(-g.z)];
     meta[@"motionOffsetMs"]=@((nearest.timestamp-frame)*1000);
 }
 - (void)listenUSB {

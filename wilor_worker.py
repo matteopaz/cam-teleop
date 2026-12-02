@@ -9,9 +9,9 @@ def _load(ckpt, means, shared):
     import mlx.core as mx
     from hand_model import _load_wilor
     from viewer import prioritize_video_thread
-    global _articulate, _faces, _image
+    global _articulate, _geometry, _image
     prioritize_video_thread()
-    _, _articulate, _faces = _load_wilor(ckpt, means)
+    _, _articulate, *_geometry = _load_wilor(ckpt, means)
     pixels = np.frombuffer(shared, np.uint8).reshape(256, 256, 3)
     _image = mx.from_dlpack(pixels, copy=False)
 
@@ -20,14 +20,14 @@ def _ready():
     import mlx.core as mx
     mx.eval(_articulate(_image, full=True))
     mx.eval(_articulate(_image, full=False))
-    return _faces
+    return _geometry
 
 
 def _run(full):
     import mlx.core as mx
-    joints, vertices = _articulate(_image, full)
-    mx.eval(joints, vertices)
-    return np.asarray(joints), np.asarray(vertices)
+    output = _articulate(_image, full)
+    mx.eval(*output)
+    return tuple(np.asarray(a) for a in output)
 
 
 class WiLoRWorker:
@@ -37,7 +37,7 @@ class WiLoRWorker:
         self.crop = np.frombuffer(shared, np.uint8).reshape(256, 256, 3)
         self.worker = ProcessPoolExecutor(1, mp_context=ctx, initializer=_load,
                                           initargs=(ckpt, means, shared))
-        self.faces = self.worker.submit(_ready).result()
+        self.geometry = self.worker.submit(_ready).result()
 
     def __call__(self, rgb, box, full=False):
         from track_io import sample_rgb

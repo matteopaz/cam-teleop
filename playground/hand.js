@@ -3,7 +3,12 @@ function vertexCount(vertices) {
   return ArrayBuffer.isView(vertices) ? vertices.length / 3 : vertices.length;
 }
 
-function writeWorldPositions(vertices, positions) {
+function writeWorldPositions(vertices, positions, frame) {
+  if (frame === 'calibrated_workspace') {
+    const values = ArrayBuffer.isView(vertices) ? vertices : vertices.flat();
+    for (let i = 0; i < values.length; i++) positions[i] = values[i] / 1000;
+    return;
+  }
   if (ArrayBuffer.isView(vertices)) {
     for (let i = 0; i < vertices.length; i += 3) {
       positions[i] = vertices[i] / 1000;
@@ -21,12 +26,12 @@ function writeWorldPositions(vertices, positions) {
 }
 
 export class FittedHand {
-  constructor(mj, vertices, triangles) {
+  constructor(mj, vertices, triangles, frame) {
     this.mj = mj;
     this.triangles = triangles;
     const count = vertexCount(vertices);
     const positions = new Float64Array(count * 3);
-    writeWorldPositions(vertices, positions);
+    writeWorldPositions(vertices, positions, frame);
     const names = Array.from({length: count}, (_, i) => 'v' + i);
     const bodies = names.map((name, i) => {
       const position = positions.subarray(3 * i, 3 * i + 3).join(' ');
@@ -52,8 +57,8 @@ export class FittedHand {
       triangles.every((v, i) => elements[i] === v);
   }
 
-  pose(vertices) {
-    writeWorldPositions(vertices, this.data.mocap_pos);
+  pose(vertices, frame) {
+    writeWorldPositions(vertices, this.data.mocap_pos, frame);
     this.mj.mj_forward(this.model, this.data);
     return this.data.flexvert_xpos;
   }

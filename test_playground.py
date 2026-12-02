@@ -5,10 +5,27 @@ import unittest
 import numpy as np
 
 from track_geometry import palm_axes
-from track_preview import mesh_frame, playground_pose
+from track_preview import arm_target, mesh_frame, playground_pose
 
 
 class PlaygroundPoseTests(unittest.TestCase):
+    def test_arm_target_uses_measured_filtered_pose_and_capture_clock(self):
+        axes = np.eye(3).tolist()
+        raw = dict(confidence={'position': 'supported'}, palm_mm=[1, 2, 3], orientation=axes)
+        filtered = dict(raw, palm_mm=[4, 5, 6], workspace=dict(palm_mm=[7, 8, 9], orientation=axes))
+        result = dict(placement_method='classical', methods={'classical': raw}, pose_estimate=filtered,
+                      pts=[[1, 2], [3, 4]], wide_index=1, host_timing_ms={'capture': 100.})
+        target = arm_target(result, 200.)
+        self.assertEqual((target['position'], target['capture_host_ms'], target['sample_ms']),
+                         ([4, 5, 6], 100., 750.))
+        result['workspace_calibration'] = dict(stage='ready', generation=2)
+        self.assertEqual(arm_target(result, 200.)['position'], [7, 8, 9])
+        del filtered['workspace']
+        self.assertEqual(arm_target(result, 200.)['status'], 'no_pitch')
+        filtered['confidence']['position'] = 'weak'
+        self.assertEqual(arm_target(result, 200.)['status'], 'weak')
+        self.assertEqual(arm_target({'held_pose_estimate': raw}, 200.)['status'], 'waiting')
+
     def test_preview_uses_valid_registration_without_requiring_mesh_logging(self):
         hand = {'vertices': np.array([[.01, 0., .4], [0., .02, .4], [0., 0., .41]]),
                 'joints': np.tile([0., 0., .4], (21, 1)), 'faces': np.array([[0, 1, 2]])}

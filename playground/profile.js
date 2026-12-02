@@ -1,6 +1,6 @@
 // All host timestamps are monotonic milliseconds on the Mac. Browser times are
 // converted using the midpoint of a bracketed loopback clock read.
-async function synchronize() {
+export async function synchronize() {
   let best;
   for (let i = 0; i < 8; i++) {
     const before = performance.now();
