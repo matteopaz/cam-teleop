@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <simd/simd.h>
+#import <CoreMotion/CoreMotion.h>
+#import "Pitch.h"
 #import <sys/utsname.h>
 #import <netinet/in.h>
 #import <unistd.h>
@@ -33,6 +35,9 @@ static BOOL writeAll(int fd,const void *bytes,size_t len) {
     AVCaptureDataOutputSynchronizer *sync;
     NSArray<AVCaptureVideoDataOutput *> *outputs;
     NSDictionary *geometry;
+    CMMotionManager *motion;
+    NSOperationQueue *motionQueue;
+    NSMutableArray<CMDeviceMotion *> *motionHistory;
     dispatch_queue_t capture,network;
     dispatch_source_t listener;
     int client;
@@ -127,11 +132,45 @@ static BOOL writeAll(int fd,const void *bytes,size_t len) {
                 struct utsname u; uname(&u);
                 matrix_float4x3 transform; [e getBytes:&transform length:sizeof(transform)];
                 geometry=@{@"model":@(u.machine),@"cameras":@[a.deviceType,b.deviceType],@"targetFPS":rate,@"T_1_from_0_mm":rows(transform.columns,4)};
+                [self startMotion];
                 [self listenUSB]; return;
             }
         }
     }
     [self status:@"No supported calibrated rear camera pair"];
+}
+- (void)startMotion {
+    motion=[CMMotionManager new];
+    if (!motion.deviceMotionAvailable) return;
+    motionHistory=[NSMutableArray new];
+    motionQueue=[NSOperationQueue new];
+    motionQueue.maxConcurrentOperationCount=1;
+    motion.deviceMotionUpdateInterval=0.01;
+    [motion startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
+        toQueue:motionQueue withHandler:^(CMDeviceMotion *sample,NSError *error) {
+            if (!sample || error) return;
+            @synchronized (self->motionHistory) {
+                [self->motionHistory addObject:sample];
+                if (self->motionHistory.count>64) [self->motionHistory removeObjectAtIndex:0];
+            }
+        }];
+}
+- (void)addPitchTo:(NSMutableDictionary *)meta frameTime:(CMTime)pts {
+    meta[@"pitchDeg"]=NSNull.null;
+    meta[@"motionOffsetMs"]=NSNull.null;
+    CMClockRef clock=session.synchronizationClock;
+    if (!clock) return;
+    double frame=CMTimeGetSeconds(CMSyncConvertTime(pts,clock,CMClockGetHostTimeClock()));
+    if (!isfinite(frame)) return;
+    CMDeviceMotion *nearest=nil;
+    @synchronized (motionHistory) {
+        for (CMDeviceMotion *sample in motionHistory)
+            if (!nearest || fabs(sample.timestamp-frame)<fabs(nearest.timestamp-frame)) nearest=sample;
+    }
+    if (!nearest || fabs(nearest.timestamp-frame)>0.05) return;
+    CMAcceleration g=nearest.gravity;
+    meta[@"pitchDeg"]=@(cameraPitchDegrees(g.x,g.y,g.z));
+    meta[@"motionOffsetMs"]=@((nearest.timestamp-frame)*1000);
 }
 - (void)listenUSB {
     int fd=socket(AF_INET,SOCK_STREAM,0), one=1;
@@ -187,6 +226,7 @@ static BOOL writeAll(int fd,const void *bytes,size_t len) {
         [views addObject:@{@"K":rows(k.columns,3),@"width":@(CVPixelBufferGetWidth(p)),@"height":@(CVPixelBufferGetHeight(p)),@"format":@(CVPixelBufferGetPixelFormatType(p)),@"pts":@[@(t.value),@(t.timescale)],@"strides":@[@(CVPixelBufferGetBytesPerRowOfPlane(p,0)),@(CVPixelBufferGetBytesPerRowOfPlane(p,1))],@"planeRows":@[@(CVPixelBufferGetHeightOfPlane(p,0)),@(CVPixelBufferGetHeightOfPlane(p,1))]}];
     }
     NSMutableDictionary *meta=[geometry mutableCopy]; meta[@"views"]=views; meta[@"sequence"]=@(sequence);
+    [self addPitchTo:meta frameTime:pts];
     NSData *header=[NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
     int fd=dup(client); if (fd<0) return;
     // Hold a duplicate while sending so reconnects cannot redirect a partial packet.

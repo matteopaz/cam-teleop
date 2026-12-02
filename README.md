@@ -13,3 +13,5 @@ Each packet starts with a four-byte big-endian JSON byte count, then UTF-8 JSON,
 Only complete pairs with identical presentation timestamps and both intrinsic matrices are transmitted. Apple supplies ISP-processed pixel buffers. There is no app-side codec, resizing, or rectification. Exact physical shutter or rolling-shutter row alignment requires independent measurement. Factory extrinsics and intrinsics alone do not correct lens distortion.
 
 Run python3 -m unittest for the receiver framing and truncation test. On hardware, run python3 receive.py --once to see both timestamps and calibration, then run continuously to measure throughput and test unplug/replug.
+
+Each pair includes pitchDeg, rear-camera elevation above the horizon in degrees, for either landscape orientation. Level is 0, straight up is +90, straight down is -90. Core Motion fuses gyro and accelerometer data; no compass or startup zeroing is needed. motionOffsetMs is the selected motion sample time minus the frame time on the host clock. Both fields are null when no sample is within 50 ms. Video delivery does not wait for motion.
