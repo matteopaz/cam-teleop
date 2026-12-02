@@ -1,0 +1,9 @@
+wilor-mlx==0.3.1
+safetensors>=0.4
+torch>=2.1
+scipy
+huggingface_hub
+coremltools>=9,<10; sys_platform == "darwin"
+ultralytics==8.4.225; sys_platform == "darwin"
+mlx>=0.32.5,<0.33; sys_platform == "darwin"
+numba>=0.61,<1

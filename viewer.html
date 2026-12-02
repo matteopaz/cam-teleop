@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamTeleop</title>
+<style>
+  html, body { height: 100%; margin: 0; background: black; }
+  body { display: flex; }
+  canvas { width: 50%; height: 100%; object-fit: contain; }
+</style>
+<canvas aria-label="Camera 1"></canvas><canvas aria-label="Camera 2"></canvas>
+<script>
+const screens = Array.from(document.querySelectorAll("canvas"));
+const contexts = screens.map(screen => screen.getContext("2d"));
+const decoder = new TextDecoder();
+
+function drawPair(buffer) {
+  const size = new DataView(buffer).getUint32(0);
+  const {views} = JSON.parse(decoder.decode(new Uint8Array(buffer, 4, size)));
+  let offset = 4 + size;
+  const frames = [];
+  try {
+    for (const view of views) {
+      const [yStride, uvStride] = view.strides;
+      const yBytes = yStride * view.planeRows[0];
+      const length = yBytes + uvStride * view.planeRows[1];
+      frames.push(new VideoFrame(new Uint8Array(buffer, offset, length), {
+        format: "NV12", codedWidth: view.width, codedHeight: view.height,
+        layout: [{offset: 0, stride: yStride}, {offset: yBytes, stride: uvStride}],
+        timestamp: 0,
+        colorSpace: {
+          primaries: "bt709", transfer: "bt709", matrix: "bt709",
+          fullRange: view.format === 0x34323066
+        }
+      }));
+      offset += length;
+    }
+    frames.forEach((frame, i) => {
+      const screen = screens[i];
+      if (screen.width !== frame.displayWidth) screen.width = frame.displayWidth;
+      if (screen.height !== frame.displayHeight) screen.height = frame.displayHeight;
+      contexts[i].drawImage(frame, 0, 0);
+    });
+  } finally {
+    frames.forEach(frame => frame.close());
+  }
+}
+
+async function watch() {
+  let version = "0";
+  for (;;) {
+    try {
+      const response = await fetch("/pair?" + version);
+      if (!response.ok) throw new Error("Receiver unavailable");
+      const next = response.headers.get("X-Pair-Version");
+      if (response.status === 200) drawPair(await response.arrayBuffer());
+      else if (next !== version) clearScreens();
+      version = next;
+    } catch (error) {
+      console.error(error);
+      clearScreens();
+      version = "0";
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+}
+
+function clearScreens() {
+  screens.forEach((screen, i) => contexts[i].clearRect(0, 0, screen.width, screen.height));
+}
+watch();
+</script>
+</html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151c20">
+  <link rel="icon" href="data:,">
+  <title>Hand playground · CamTeleop</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; color: #e7ebe8;
+      background: #151c20; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; }
+    header, footer { padding: 14px clamp(16px, 3vw, 42px); display: flex; align-items: center;
+      justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; background: #1a2125; }
+    header { border-bottom: 1px solid #364044; }
+    header div, footer div { display: flex; align-items: baseline; gap: 14px; }
+    h1 { font-size: 18px; margin: 0; font-weight: 550; }
+    .brand, footer, a, #detail { color: #b1bdbd; }
+    .brand { border-right: 1px solid #536064; padding-right: 14px; }
+    a { text-underline-offset: 4px; }
+    main { position: relative; min-height: 0; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    #notice { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%);
+      text-align: center; width: min(90%, 460px); pointer-events: none; }
+    h2 { font-size: clamp(20px, 3vw, 30px); letter-spacing: -.025em; margin: 0; font-weight: 500; }
+    p { margin: 6px 0 0; }
+    footer { border-top: 1px solid #364044; font-size: 13px; }
+    button { color: #e7ebe8; background: #273136; border: 1px solid #4d5b5e;
+      border-radius: 5px; font: inherit; padding: 5px 12px; cursor: pointer; }
+    button:hover { background: #344249; }
+    #status { color: #e7ebe8; }
+    #status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: #94a1a1; margin-right: 8px; vertical-align: 1px; }
+    #status.live::before { background: #83dbb4; }
+    #depth { font-variant-numeric: tabular-nums; }
+    @media (max-width: 580px) { .brand, .gestures { display: none; } header, footer { padding: 12px; } }
+  </style>
+  <script type="importmap">{"imports":{"three":"/playground/three.module.js"}}</script>
+</head>
+<body>
+  <header>
+    <div><span class="brand">CamTeleop</span><h1>Hand playground</h1></div>
+    <a href="/">Tracking preview</a>
+  </header>
+  <main>
+    <canvas aria-label="Three-dimensional view of your fitted right hand"></canvas>
+    <div id="notice" role="status"><h2 id="message">Opening playground…</h2><p id="detail"></p></div>
+  </main>
+  <footer>
+    <div><span id="status">Starting MuJoCo</span><span id="depth"></span></div>
+    <div><span class="gestures">Drag to orbit · Scroll to zoom</span><button type="button" id="reset">Reset view</button></div>
+  </footer>
+  <script type="module">
+    import('/playground/app.js').then(app => app.start()).catch(error => {
+      document.querySelector('#notice').hidden = false;
+      document.querySelector('#message').textContent = 'Couldn’t open playground';
+      document.querySelector('#detail').textContent = error.message;
+      document.querySelector('#status').textContent = 'Playground unavailable';
+      console.error(error);
+    });
+  </script>
+</body>
+</html>

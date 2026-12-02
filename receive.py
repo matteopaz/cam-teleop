@@ -52,7 +52,8 @@ def usb(serial=None):
         yield stream
 
 
-def read_pair(sock):
+def pair_parts(sock):
+    """Read one header, then yield its payloads in wire order. Consume before the next header."""
     size, = struct.unpack(">I", exact(sock, 4))
     if not 0 < size <= 65536:
         raise ValueError("Invalid stereo header size")
@@ -61,15 +62,26 @@ def read_pair(sock):
     views = meta["views"]
     if len(views) != 2:
         raise ValueError("Expected two views")
-    planes = []
+    if "codec" in meta:
+        sizes = meta.get("encodedBytes")
+        if (meta["codec"] != "h264-annexb" or not isinstance(sizes, list) or len(sizes) != 2
+                or any(type(n) is not int or not 0 < n <= 32 << 20 for n in sizes)):
+            raise ValueError("Invalid encoded stereo packet")
+        return meta, header, (exact(sock, n) for n in sizes)
+    sizes = []
     for v in views:
         if len(v["strides"]) != 2 or len(v["planeRows"]) != 2:
             raise ValueError("Expected NV12 planes")
         for stride, rows in zip(v["strides"], v["planeRows"]):
             if not (0 < stride <= 32768 and 0 < rows <= 8192 and stride * rows <= 32 << 20):
                 raise ValueError("Invalid plane dimensions")
-            planes.append(exact(sock, stride * rows))
-    return meta, header, planes
+            sizes.append(stride * rows)
+    return meta, header, (exact(sock, n) for n in sizes)
+
+
+def read_pair(sock):
+    meta, header, parts = pair_parts(sock)
+    return meta, header, list(parts)
 
 
 def main():
