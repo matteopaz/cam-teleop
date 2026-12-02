@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import loadMujoco from '@mujoco/mujoco';
-import {FittedHand} from './hand.js';
+import {FittedHand, placeHand} from './hand.js';
+import {defaults} from './diff-ik.js';
 import {meshStream} from './stream.js';
 import {summarizePresentations} from './profile.js';
 
@@ -24,12 +25,40 @@ test('each fit replaces the whole surface in Z-up meters with no simulation step
         vertices.flatMap(([x, y, z]) => [x / 1000, z / 1000, -y / 1000]));
     }
     for (const vertices of [bent, Float32Array.from(bent.flat())]) {
-      assert.deepEqual(Array.from(hand.pose(vertices, 'calibrated_workspace')),
-        bent.flat().map(value => value / 1000));
+      for (const frame of ['gravity_aligned', 'stroke_preview', 'calibrated_workspace']) {
+        assert.deepEqual(Array.from(hand.pose(vertices, frame)), bent.flat().map(value => value / 1000));
+      }
     }
   } finally {
     hand.dispose();
   }
+});
+
+test('workspace gain scales palm travel while preserving articulation and reanchoring on recalibration', () => {
+  const packet = {placement: 'stereo', frame: 'calibrated_workspace', generation: 1, palm_mm: [0, 0, 0]};
+  let previous;
+  function render(palm, fingertip, gain) {
+    packet.palm_mm = palm.map(m => m * 1000);
+    const vertices = [...palm, ...fingertip];
+    previous = placeHand(vertices, packet, gain, previous);
+    return vertices.map(m => Math.round(m * 1e6) / 1e6);
+  }
+  render([0, 0, 0], [0, 0.1, 0], defaults.workspaceGain);
+  assert.deepEqual(render([0.4, -0.4, 0.4], [0.4, -0.3, 0.4], defaults.workspaceGain),
+    [0.72, -0.72, 0.72, 0.72, -0.62, 0.72]);
+  packet.placement = 'held';
+  assert.deepEqual(render([0.4, -0.4, 0.4], [0.4, -0.35, 0.42], 0.5),
+    [0.72, -0.72, 0.72, 0.72, -0.67, 0.74]);
+  packet.placement = 'stereo';
+  assert.deepEqual(render([0.5, -0.4, 0.4], [0.5, -0.35, 0.42], 0.5),
+    [0.77, -0.72, 0.72, 0.77, -0.67, 0.74]);
+  packet.placement = 'unlocated';
+  assert.deepEqual(render([0, .4, 0], [0, .45, 0], .5), [0,.4,0,0,.45,0]);
+  packet.placement = 'stereo';
+  assert.deepEqual(render([0.5, -0.4, 0.4], [0.5, -0.35, 0.42], 0.5),
+    [0.77, -0.72, 0.72, 0.77, -0.67, 0.74]);
+  packet.generation++;
+  assert.deepEqual(render([0, 0, 0], [0, 0, 0.1], 0.5), [0, 0, 0, 0, 0, 0.1]);
 });
 
 test('frame parsing tolerates splits and keeps topology when skipping an older pose', async () => {

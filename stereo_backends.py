@@ -3,22 +3,27 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
+from numba import njit
 import numpy as np
 
 
 FOUNDATION_MODEL = "foundationstereo-vit-l@1"
 
 
-def _consistent(left, right, max_disp):
-    """Check a left disparity against positive disparity magnitudes in the right image."""
+@njit(cache=True, nogil=True)
+def _consistent(left, right, max_disp, scale=1.):
+    """Cross-check disparity at the corresponding right pixel in one pass."""
     height, width = left.shape
-    x = np.arange(width, dtype=np.float32)[None, :]
-    xr = x - left
-    valid = np.isfinite(left) & (left > 0) & (left <= max_disp) & (xr >= 0) & (xr < width)
-    sample_x = np.rint(np.where(valid, xr, 0)).astype(np.intp).clip(0, width - 1)
-    opposite = right[np.arange(height)[:, None], sample_x]
-    valid &= np.isfinite(opposite) & (opposite > 0) & (np.abs(left - opposite) <= 1.0)
-    return np.where(valid, left, np.nan).astype(np.float32)
+    result = np.full((height, width), np.nan, np.float32)
+    for y in range(height):
+        for x in range(width):
+            disparity = left[y, x] * scale
+            if not 0 < disparity <= max_disp or disparity > x:
+                continue
+            other = right[y, int(np.rint(x - disparity))] * scale
+            if other > 0 and abs(disparity - other) <= 1.:
+                result[y, x] = disparity
+    return result
 
 
 class StereoMatcher:
@@ -69,12 +74,12 @@ class StereoMatcher:
             # with a real partner. The final overlap check excludes padding matches.
             a = cv2.copyMakeBorder(a, 0, 0, count, 0, cv2.BORDER_REPLICATE)
             b = cv2.copyMakeBorder(b, 0, 0, count, 0, cv2.BORDER_REPLICATE)
-            return algo.compute(a, b)[:, count:].astype(np.float32) / 16
+            return algo.compute(a, b)[:, count:]
 
         backward = self.reverse.submit(direction, right[:, ::-1], left[:, ::-1])
         forward = direction(left, right)
         reverse = backward.result()[:, ::-1]
-        return _consistent(forward, reverse, max_disp)
+        return _consistent(forward, reverse, max_disp, 1. / 16)
 
     def _classical(self, left_rgb, right_rgb, max_disp, mask):
         left, right = left_rgb, right_rgb

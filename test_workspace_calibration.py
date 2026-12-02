@@ -6,13 +6,13 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from track_preview import Preview, calibration_image, playground_pose
-from workspace_calibration import WorkspaceCalibration
+from track_preview import Preview, arm_target, playground_pose
+from workspace_calibration import WorkspaceCalibration, held_pose
 
 
 class Gesture:
     """Known stereo rig and right hand, with independent 3D motion about the baseline midpoint."""
-    def __init__(self, wide=0, roll=0., legacy=False):
+    def __init__(self, wide=0, roll=0., legacy=False, pitch=18.):
         self.cal = WorkspaceCalibration()
         self.cal.start()
         self.pts = 0.
@@ -31,7 +31,7 @@ class Gesture:
         view = dict(K=self.k.tolist(), width=640, height=480)
         self.meta = dict(views=[view, view], T_1_from_0_mm=stereo.tolist())
         mount = Rotation.from_euler('z', roll, degrees=True)
-        elevation = np.deg2rad(18)
+        elevation = np.deg2rad(pitch)
         self.g = mount.apply([0., np.cos(elevation), -np.sin(elevation)])
         self.hinge = mount.apply([1., 0., 0.])
         self.forward = .6 * self.hinge + .8 * np.cross(self.g, self.hinge)
@@ -59,14 +59,17 @@ class Gesture:
         fit = dict(valid=True, confidence={'position': 'supported' if support else 'weak'},
                    palm_mm=center.tolist(), orientation=axes.tolist(), joints_mm=joints.tolist(),
                    vertices_mm=joints[5:8].tolist(), model_rotation=np.eye(3).tolist())
-        result = dict(wide_index=self.wide, placement_method='classical', methods={'classical': fit}, sequence=round(self.pts * 20))
+        sequence = round(self.pts * 20)
+        result = dict(wide_index=self.wide, placement_method='classical', methods={'classical': fit},
+                      sequence=sequence, pts=[[sequence, 20], [sequence, 20]])
         self.cal.update(meta, result, None, self.pts)
         return result
 
     def hold(self):
         for _ in range(45):
             self.frame()
-        assert self.cal.stage == 'forward'
+        assert self.cal.stage == 'center'
+        self.cal.capture('center')
 
     def straight(self, distance=150):
         for d in range(0, distance + 1, 6):
@@ -75,20 +78,93 @@ class Gesture:
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_reversed_palm_normal_preserves_up_and_right(self):
+        g = Gesture(roll=65., pitch=-12.)
+        g.frame(palm_angle=180.)
+        g.cal.capture('center')
+        g.frame(100 * g.forward)
+        g.cal.capture('forward')
+        result = g.frame(20 * g.right + 100 * g.forward - 30 * g.g)
+        pose = result['methods']['classical']['workspace']
+        np.testing.assert_allclose(pose['palm_mm'], [20, 100, 30], atol=1e-8)
+        self.assertAlmostEqual(np.linalg.det(pose['orientation']), 1.)
+        for degrees in (-115., 40., 180.):
+            turned = g.frame(palm_angle=degrees)['methods']['classical']['workspace']
+            expected = Rotation.from_euler('y', degrees, degrees=True).as_matrix() @ np.diag([-1, 1, -1])
+            np.testing.assert_allclose(turned['orientation'], expected, atol=1e-8)
+
+    def test_signed_stroke_rise_sets_pitch_with_identical_phone_and_flat_palm(self):
+        # Only the direction of travel changes across these gestures. Both the
+        # phone and palm report level, including for a stroke outside the old elevation gate.
+        hand = {'faces': [[0, 1, 2]]}
+        for degrees in (-42., 0., 42.):
+            with self.subTest(degrees=degrees):
+                g = Gesture(pitch=0.)
+                g.hold()
+                angle = np.deg2rad(degrees)
+                forward = np.array([0., -np.sin(angle), -np.cos(angle)])
+                up = np.array([0., -np.cos(angle), np.sin(angle)])
+                for d in range(0, 151, 5):
+                    result = g.frame(d * forward)
+                self.assertEqual(g.cal.stage, 'forward')
+                g.cal.capture('forward')
+                for tilt in (0., 10., -7.):
+                    result = g.frame(150 * forward + 25 * up, tilt=tilt)
+                    status = result['workspace_calibration']
+                    self.assertEqual(status['pitch_deg'], degrees + tilt)
+                    self.assertEqual(status['phone_pitch_deg'], tilt)
+                    for position in (playground_pose(result, hand)['palm_mm'], arm_target(result, 0.)['position']):
+                        np.testing.assert_allclose(position, [0, 150, 25], atol=1e-8)
+
+    def test_level_feedback_before_a_stroke_with_pitch_roll_and_offset_heading(self):
+        for pitch, roll in ((18., 0.), (-32., 90.), (90., 0.)):
+            g = Gesture(pitch=pitch, roll=roll)
+            g.hold()
+            a = g.frame()
+            b = g.frame(150 * g.forward, tilt=-5.)
+            h = {'faces': [[0, 1, 2]], 'joints': np.array(b['methods']['classical']['joints_mm']) * .001}
+            h['vertices'] = h['joints'][5:8]
+            for getter, field in ((lambda r: playground_pose(r, h), 'palm_mm'),
+                                  (lambda r: arm_target(r, 0.), 'position')):
+                first, last = getter(a), getter(b)
+                self.assertEqual(last['frame'], 'gravity_aligned')
+                travel = np.subtract(last[field], first[field])
+                self.assertAlmostEqual(np.linalg.norm(travel), 150.)
+                self.assertAlmostEqual(travel[2], 0.)
+            held = held_pose(b, b['methods']['classical'])
+            c = g.frame(tilt=8.)
+            del c['placement_method']
+            c['held_stereo_pose'] = held
+            np.testing.assert_allclose(playground_pose(c, h)['palm_mm'], playground_pose(b, h)['palm_mm'])
+            stale = g.frame(motion=False)
+            self.assertEqual(playground_pose(stale, h)['status'], 'no_pitch')
+            self.assertEqual(arm_target(stale, 0.)['status'], 'no_pitch')
+
+    def test_stroke_parallel_to_palm_normal_cannot_define_a_frame(self):
+        g = Gesture()
+        g.hold()
+        for d in range(0, 151, 5):
+            result = g.frame(d * g.g)
+        self.assertNotIn('T_stroke_from_camera_mm', result)
+        for _ in range(15):
+            result = g.frame(150 * g.g)
+        self.assertEqual(g.cal.stage, 'forward')
+        with self.assertRaises(ValueError):
+            g.cal.capture('forward')
+        self.assertNotIn('T_workspace_from_camera_mm', result)
+
     def test_both_eye_orders_and_signed_axes_with_pitch_during_and_after_stroke(self):
         for wide, roll, legacy in ((0, 0, True), (1, 165., False), (0, 90., False)):
             with self.subTest(wide=wide, roll=roll, legacy=legacy):
                 g = Gesture(wide, roll, legacy)
                 status = g.frame()['workspace_calibration']
-                self.assertAlmostEqual(status['depth_mm'], 750)
-                projected = g.k @ g.target
-                np.testing.assert_allclose(status['target_px'], projected[:2] / projected[2])
                 g.hold()
                 g.straight()
                 g.frame(150 * g.forward + 100 * g.right)  # an isolated bad depth/position
                 for _ in range(6):
                     g.frame(150 * g.forward)
                 self.assertEqual(g.cal.stage, 'forward')
+                g.cal.capture('forward')
                 for _ in range(7):
                     result = g.frame(150 * g.forward + 80 * g.right)
                 self.assertEqual(result['workspace_calibration']['stage'], 'ready')
@@ -108,6 +184,7 @@ class WorkspaceTests(unittest.TestCase):
                                                [0., 0., 0.], atol=1e-8)
                     packet = playground_pose(result, {'faces': np.array([[0, 1, 2]])})
                     self.assertEqual(packet['frame'], 'calibrated_workspace')
+                    np.testing.assert_allclose(packet['palm_mm'], world['palm_mm'])
                     np.testing.assert_allclose(packet['vertices_mm'], world['vertices_mm'])
                 stale = g.frame(motion=False)
                 self.assertNotIn('T_workspace_from_camera_mm', stale)
@@ -116,106 +193,97 @@ class WorkspaceTests(unittest.TestCase):
                 g.cal.reset_stream()
                 self.assertEqual(g.frame()['workspace_calibration']['stage'], 'idle')
 
-    def test_origin_is_the_target_and_measured_stroke_and_normal_set_the_axes(self):
+    def test_origin_is_the_held_palm_and_measured_stroke_and_normal_set_the_axes(self):
         g = Gesture()
-        offset = 14 * g.right
-        while g.cal.stage == 'center':
-            g.frame(offset)
+        offset = 65 * g.right + 50 * (g.target - g.mid) / 750
         g.frame(offset, palm_angle=14)
-        for i in range(30):
-            # The palm stays fixed while the phone pitches slightly during integration.
-            g.frame(offset, tilt=1.3 * np.sin(i), palm_angle=14)
-        self.assertEqual(g.cal.stage, 'forward')
+        g.cal.capture('center')
         stroke = Rotation.from_rotvec(g.g * np.deg2rad(12)).apply(g.forward)
         for d in range(0, 151, 5):
             g.frame(offset + d * stroke)
-        for _ in range(7):
-            g.frame(offset + 150 * stroke + 80 * g.right)
+        g.cal.capture('forward')
         self.assertEqual(g.cal.stage, 'ready')
         transform = np.asarray(g.frame()['T_workspace_from_camera_mm'])
         r = transform[:3, :3]
-        np.testing.assert_allclose(r @ g.target + transform[:3, 3], 0, atol=1e-9)
+        np.testing.assert_allclose(r @ (g.target + offset) + transform[:3, 3], 0, atol=1e-9)
         np.testing.assert_allclose(r @ stroke, [0, 1, 0], atol=1e-9)
         down = Rotation.from_rotvec(g.forward * np.deg2rad(14)).apply(g.g)
         perpendicular = down - stroke * (down @ stroke)
         np.testing.assert_allclose(r @ (perpendicular / np.linalg.norm(perpendicular)), [0, 0, -1], atol=1e-9)
 
-    def test_depth_color_size_and_closed_circle(self):
-        g = Gesture()
-        ray = (g.target - g.mid) / 750
-        blank = np.zeros((480, 640, 3), np.uint8)
-        radii = []
-        for d, channel in ((-250, 2), (0, 1), (350, 0)):
-            status = g.frame(d * ray)['workspace_calibration']
-            image = cv2.imdecode(np.frombuffer(calibration_image(blank, status), np.uint8), cv2.IMREAD_COLOR)
-            chosen = image[:, :, channel].astype(float)
-            other = np.delete(image, channel, axis=2).max(axis=2)
-            y, x = np.nonzero(chosen > other + 45.)
-            h, w = image.shape[:2]
-            np.testing.assert_allclose([x.mean(), y.mean()], [(w - 1) / 2, (h - 1) / 2], atol=1.5)
-            dx, dy = x - (w - 1) / 2, y - (h - 1) / 2
-            radius = np.median(np.hypot(dx, dy))
-            radii.append(radius)
-            angles = np.degrees(np.arctan2(dy, dx))
-            if d == 0:
-                self.assertTrue(np.any(np.abs(angles) < 3))
-            else:
-                self.assertFalse(np.any(np.abs(angles) < 8))
-        self.assertGreater(radii[0], radii[1])
-        self.assertGreater(radii[1], radii[2])
+    def test_capture_at_any_depth_and_below_previous_travel_limit(self):
+        for depth in (250, 1800):
+            g = Gesture()
+            origin = (depth - 750) * (g.target - g.mid) / 750
+            g.frame(origin, support=False)
+            self.assertEqual(g.cal.capture('center')['stage'], 'forward')
+            g.frame(origin + g.forward, support=False)
+            self.assertEqual(g.cal.capture('forward')['stage'], 'ready')
 
-    def test_stability_flatness_and_fresh_stereo_gate_the_hold(self):
+    def test_captures_require_a_current_pose_and_distinct_positions(self):
         g = Gesture()
-        for _ in range(32):
-            g.frame(140 * g.right)
-        self.assertEqual(g.cal.stage, 'center')
-        for kwargs in (dict(motion=False), dict(support=False)):
-            for _ in range(32):
-                g.frame(**kwargs)
-            self.assertEqual(g.cal.stage, 'center')
-        for kwargs in (dict(palm_angle=60), dict(curled=True)):
-            for _ in range(40):
-                g.frame(**kwargs)
-            self.assertEqual(g.cal.stage, 'palm')
-        for i in range(40):
-            g.frame(((-1)**i * 16) * g.right)
-        self.assertEqual(g.cal.stage, 'palm')
+        for kwargs in (dict(motion=False),):
+            g.frame(**kwargs)
+            with self.assertRaises(ValueError):
+                g.cal.capture('center')
         g.hold()
-        g.straight(48)
-        for _ in range(7):
-            result = g.frame(44 * g.forward + 80 * g.right)
-        self.assertEqual(g.cal.stage, 'center')
-        self.assertIn('short', result['workspace_calibration']['retry_reason'])
-        self.assertNotIn('T_workspace_from_camera_mm', result)
+        g.frame()
+        with self.assertRaises(ValueError):
+            g.cal.capture('forward')
+        self.assertEqual(g.cal.stage, 'forward')
 
-    def test_reversal_and_tracking_loss(self):
+    def test_cancel_restores_previous_frame_only_for_the_same_stream(self):
         g = Gesture()
-        g.hold()
-        g.straight()
-        for d in range(150, 65, -5):
-            g.frame(d * g.forward)
-        self.assertEqual(g.cal.stage, 'ready')
+        self.assertEqual(g.cal.cancel()['stage'], 'idle')
         g.cal.start()
         g.hold()
         g.straight()
-        for _ in range(10):
-            result = g.frame(support=False)
-        self.assertEqual(g.cal.stage, 'center')
-        self.assertNotIn('T_workspace_from_camera_mm', result)
+        for _ in range(15):
+            original = g.frame(150 * g.forward, tilt=8)
+        g.cal.capture('forward')
+        original = g.frame(150 * g.forward, tilt=8)
+        expected = original['T_workspace_from_camera_mm']
+        g.cal.start()
+        g.hold()
+        g.cal.start()
+        self.assertEqual(g.cal.cancel()['stage'], 'ready')
+        np.testing.assert_allclose(g.frame(tilt=8)['T_workspace_from_camera_mm'], expected)
+        self.assertEqual(g.cal.cancel()['stage'], 'ready')
+        g.cal.start()
+        g.cal.reset_stream()
+        self.assertEqual(g.cal.cancel()['stage'], 'idle')
+        self.assertNotIn('T_workspace_from_camera_mm', g.frame())
 
     def test_preview_controls_use_the_trackers_state_and_exact_image(self):
         g = Gesture()
         g.cal.reset_stream()
         with Preview(0, g.cal) as preview:
             base = 'http://127.0.0.1:' + str(preview.server.server_port)
-            with urlopen(base + '/calibrate') as page:
-                self.assertIn(b'Red means too close', page.read())
+            for route in ('/', '/playground', '/calibrate'):
+                with urlopen(base + route) as page:
+                    self.assertIn(b'aria-keyshortcuts="c"', page.read())
             with urlopen(Request(base + '/calibration/start', method='POST')) as started:
                 self.assertEqual(json.load(started)['stage'], 'center')
             result = g.frame()
-            preview.update(result, json.dumps(result), np.zeros((480, 640, 3), np.uint8), None)
+            result['host_timing_ms'] = dict(phone_clock_half_rtt=2.5, capture=10., track_end=55.)
+            result['methods']['classical']['diagnostics'] = dict(mean_surface_error_mm=3.25)
+            preview.update(result, json.dumps(result), np.zeros((480, 640, 3), np.uint8), None,
+                           None, {}, g.k, None)
+            with urlopen(base + '/camera.jpg') as frame:
+                diagnostics = json.loads(frame.headers['X-Tracking'])
+                self.assertEqual(diagnostics['sequence'], result['sequence'])
+                self.assertEqual((diagnostics['mean_error_mm'], diagnostics['usb_rtt_ms'],
+                                  diagnostics['capture_to_pose_ms']), (3.25, 5., 45.))
+                self.assertEqual(diagnostics['palm_depth_mm'], result['methods']['classical']['palm_mm'][2])
+                self.assertEqual(json.loads(frame.headers['X-Calibration']), result['workspace_calibration'])
+                self.assertEqual(frame.read(2), b'\xff\xd8')
             with urlopen(base + '/calibration/frame.jpg') as frame:
                 self.assertEqual(json.loads(frame.headers['X-Calibration']), result['workspace_calibration'])
                 self.assertEqual(frame.read(2), b'\xff\xd8')
             with urlopen(base + '/pose.json') as pose:
                 self.assertEqual(json.load(pose), result)
+            with urlopen(Request(base + '/calibration/cancel', method='POST')) as canceled:
+                self.assertEqual(json.load(canceled)['stage'], 'idle')
+            with urlopen(base + '/camera.jpg') as frame:
+                self.assertEqual(frame.status, 204)
+                self.assertEqual(json.loads(frame.headers['X-Calibration'])['stage'], 'idle')

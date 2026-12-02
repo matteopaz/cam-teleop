@@ -11,40 +11,26 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from track_geometry import PALM_JOINTS, palm_axes, registered_vertices_mm
+from track_geometry import palm_axes, registered_vertices_mm
+from viewer import EventRate
 from one_euro import FilterSettings, PARAMETERS
-from workspace_calibration import DEPTH_TOLERANCE_MM, TARGET_MM, WorkspaceCalibration
-
-
-PAGE = b"""<!doctype html><html lang=en><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>Right hand tracking</title>
-<style>body{margin:0;background:#111;color:white;font:16px system-ui}img{display:block;width:100%;
-height:100vh;object-fit:contain}output{position:fixed;top:1em;left:1em}
-nav{position:fixed;right:1em;top:1em;display:flex;gap:.5em}a{color:white;background:#222;padding:.5em .8em;border-radius:5px}</style>
-<img alt="Wide camera skeleton and rectified stereo disparity"><output>Waiting for tracking</output>
-<nav><a href="/playground/arm">Robot arm</a><a href="/calibrate">Calibrate workspace</a><a href="/playground">Hand playground</a></nav>
-<script>
-async function watch(){
- const im=document.querySelector('img'), msg=document.querySelector('output');
- let last='';
- for(;;){try{
-   const r=await fetch('/frame.jpg',{headers:{'If-None-Match':last}});
-   if(r.status===204){im.removeAttribute('src');msg.textContent='Waiting for tracking';last=''}
-   if(r.status===200){const old=im.src; im.src=URL.createObjectURL(await r.blob());
-     if(old.startsWith('blob:')) URL.revokeObjectURL(old); last=r.headers.get('ETag');msg.textContent=''}
- }catch{msg.textContent='Tracker disconnected'} await new Promise(r=>setTimeout(r,80))}
-}watch()</script></html>"""
+from workspace_calibration import WorkspaceCalibration, display_frame, transform_fit
 
 
 PLAYGROUND = Path(__file__).with_name('playground')
 ASSETS = {
+    '/': ('index.html', 'text/html'),
+    '/calibrate': ('index.html', 'text/html'),
+    '/playground/monitor.js': ('monitor.js', 'text/javascript'),
+    '/playground/console.css': ('console.css', 'text/css'),
     '/playground': ('index.html', 'text/html'),
     '/playground/': ('index.html', 'text/html'),
     '/playground/filter-controls.js': ('filter-controls.js', 'text/javascript'),
-    '/playground/arm': ('arm.html', 'text/html'),
+    '/playground/arm': ('index.html', 'text/html'),
+    '/playground/arm-controls': ('arm.html', 'text/html'),
     '/playground/arm-view.js': ('arm-view.js', 'text/javascript'),
     '/playground/diff-ik.js': ('diff-ik.js', 'text/javascript'),
-    '/playground/iiwa.xml': ('iiwa.xml', 'application/xml'),
+    '/playground/panda.mjb.gz': ('panda/panda.mjb.gz', 'application/octet-stream'),
     '/playground/app.js': ('app.js', 'text/javascript'),
     '/playground/profile.js': ('profile.js', 'text/javascript'),
     '/playground/stream.js': ('stream.js', 'text/javascript'),
@@ -64,22 +50,25 @@ def playground_pose(result, hand, *, arrays=False):
     if hand is None:
         return {'status': 'no_right_hand'}
 
-    calibrated = result.get('workspace_calibration', {}).get('stage') == 'ready'
-    transform = result.get('T_workspace_from_camera_mm')
-    if calibrated and transform is None:
+    calibration = result.get('workspace_calibration', {})
+    frame, transform = display_frame(result)
+    if frame != 'camera' and transform is None:
         return {'status': 'no_pitch'}
     method = result.get('placement_method')
     held = result.get('held_pose_estimate', result.get('held_stereo_pose', {}))
-    vertices_in_workspace = False
+    stored = {}
     if method is not None:
         fit = result.get('pose_estimate') or result['methods'][method]
+        if frame == 'workspace':
+            stored = fit.get('workspace', {})
         depth = fit['palm_mm'][2]
         placement = 'stereo' if fit['confidence']['position'] == 'supported' else 'weak_stereo'
-    elif held and (not calibrated or 'workspace' in held):
+    elif (held and held.get('generation', calibration.get('generation')) == calibration.get('generation')
+          and (frame == 'camera' or frame in held)):
         depth = held['palm_mm'][2]
-        if calibrated:
-            held = held['workspace']
-            vertices_in_workspace = True
+        if frame != 'camera':
+            held = held[frame]
+        transform = None  # The held orientation and center already use the capture's display frame.
         fit = {'palm_mm': held['palm_mm'],
                'model_rotation': np.asarray(held['orientation']) @ palm_axes(hand['joints']).T}
         placement = 'held'
@@ -88,20 +77,19 @@ def playground_pose(result, hand, *, arrays=False):
         fit = {'palm_mm': [0., 0., 400.], 'model_rotation': np.eye(3)}
         depth = fit['palm_mm'][2]
         placement = 'unlocated'
-    if calibrated and 'vertices_mm' in fit.get('workspace', {}):
-        vertices = fit['workspace']['vertices_mm']
-        vertices_in_workspace = True
-    else:
-        vertices = fit.get('vertices_mm')
+    palm = stored.get('palm_mm', fit['palm_mm'])
+    if transform is not None and 'palm_mm' not in stored:
+        palm = transform[:3, :3] @ palm + transform[:3, 3]
+    vertices = stored.get('vertices_mm', fit.get('vertices_mm'))
     if vertices is None:
         vertices = registered_vertices_mm(hand, fit)
-    if calibrated and not vertices_in_workspace:
-        transform = np.asarray(transform)
+    if transform is not None and 'vertices_mm' not in stored:
         vertices = np.asarray(vertices) @ transform[:3, :3].T + transform[:3, 3]
     faces = np.asarray(hand['faces']).ravel()
     return {'status': 'tracking', 'sequence': result['sequence'], 'method': method,
-            'placement': placement, 'palm_depth_mm': depth,
-            'frame': 'calibrated_workspace' if calibrated else 'native_wide_camera',
+            'placement': placement, 'palm_depth_mm': depth, 'palm_mm': np.asarray(palm).tolist(),
+            'generation': calibration.get('generation'),
+            'frame': {'workspace': 'calibrated_workspace', 'camera': 'native_wide_camera'}.get(frame, frame),
             'vertices_mm': vertices if arrays else np.asarray(vertices).tolist(),
             'triangles': faces if arrays else faces.tolist()}
 
@@ -110,22 +98,24 @@ def arm_target(result, published):
     if not result or not result.get('placement_method'):
         return {'status': 'waiting'}
     fit = result.get('pose_estimate') or result['methods'][result['placement_method']]
-    if fit['confidence']['position'] != 'supported':
-        return {'status': 'weak'}
     calibration = result.get('workspace_calibration', {})
-    calibrated = calibration.get('stage') == 'ready'
-    if calibrated:
+    frame, transform = display_frame(result)
+    if frame == 'workspace':
         if 'workspace' not in fit:
             return {'status': 'no_pitch'}
         pose = fit['workspace']
+    elif transform is not None:
+        pose = transform_fit({k: fit[k] for k in ('palm_mm', 'orientation')}, transform)
+    elif frame != 'camera':
+        return {'status': 'no_pitch'}
     else:
         pose = fit
     timing = result.get('host_timing_ms', {})
     captured = timing.get('capture', timing.get('pair_ready', published))
     pts = result['pts'][result['wide_index']]
-    return dict(status='tracking', position=pose['palm_mm'], orientation=pose['orientation'],
-                frame='workspace' if calibrated else 'camera', generation=calibration.get('generation'),
-                sample_ms=1000. * pts[0] / pts[1], capture_host_ms=captured)
+    return dict(status='tracking', confidence=fit['confidence']['position'], position=pose['palm_mm'], orientation=pose['orientation'],
+                frame=frame, generation=calibration.get('generation'),
+                sample_ms=1000. * pts[0] / pts[1], capture_host_ms=captured, published_host_ms=published)
 
 
 def add_profile(packet, result, published):
@@ -178,29 +168,18 @@ def skeleton(im, points, color):
                       False, color, 2, cv2.LINE_AA)
 
 
-def wide_image(rgb, center_px=None):
+def wide_image(rgb):
     from track_io import NV12View
-    if isinstance(rgb, NV12View):
-        rgb = rgb.rgb()
     h, w = rgb.shape[:2]
     width = min(800, w)
     size = (width, round(h * width / w))
     scale = width / w
     shift = np.zeros(2)
-    if center_px is not None:
-        center = np.asarray(center_px)
-        margin = np.minimum(center + .5, np.array([w, h]) - .5 - center)
-        if np.all(margin > 0.):
-            # Frame the projected stereo target at screen center with the largest
-            # same-aspect crop fully covered by this lens, in one resampling pass.
-            scale = float(np.max(size / (2 * margin)))
-            shift = (np.asarray(size) - 1) / 2 - scale * center
-    if center_px is None:
-        frame = cv2.resize(rgb, size)
+    if isinstance(rgb, NV12View):
+        frame = rgb.preview_bgr(size)
     else:
-        warp = np.column_stack((np.eye(2) * scale, shift))
-        frame = cv2.warpAffine(rgb, warp, size)
-    return cv2.cvtColor(frame, cv2.COLOR_RGB2BGR), scale, shift
+        frame = cv2.cvtColor(cv2.resize(rgb, size), cv2.COLOR_RGB2BGR)
+    return frame, scale, shift
 
 
 def jpeg_bytes(frame):
@@ -210,41 +189,82 @@ def jpeg_bytes(frame):
     return jpeg.tobytes()
 
 
-def calibration_image(rgb, status, hand=None):
-    frame, scale, shift = wide_image(rgb, status.get('target_px'))
-    if status['stage'] in ('center', 'palm') and 'target_px' in status:
-        center = tuple(np.rint(np.asarray(status['target_px']) * scale + shift).astype(int))
-        radius = max(6, round(status['radius_px'] * scale))
-        cv2.circle(frame, center, radius, (205, 213, 215), 1, cv2.LINE_AA)
-        depth = status.get('depth_mm')
-        color, factor, gap = (180, 185, 185), 1., 12
-        if depth is not None:
-            error = depth - TARGET_MM
-            excess = max(0., abs(error) - DEPTH_TOLERANCE_MM)
-            if not excess:
-                color, factor, gap = (153, 237, 109), 1., 0
-            else:
-                color = (70, 76, 255) if error < 0 else (255, 160, 70)
-                factor = np.clip(TARGET_MM / max(1., TARGET_MM + np.sign(error) * excess), .55, 1.9)
-                gap = min(32, round(4 + excess / 5))
-        arm = max(3, round(radius * factor))
-        for quadrant in range(0, 360, 90):
-            for stroke, thickness in (((30, 32, 35), 5), (color, 3)):
-                cv2.ellipse(frame, center, (arm, arm), 0, quadrant + gap, quadrant + 90 - gap,
-                            stroke, thickness, cv2.LINE_AA)
-        cv2.drawMarker(frame, center, (225, 230, 230), cv2.MARKER_CROSS, 9, 1, cv2.LINE_AA)
-    palm_px = status.get('palm_px')
-    if palm_px is None and hand is not None and status['stage'] in ('center', 'palm', 'forward'):
-        palm_px = np.asarray(hand['joints2d'])[PALM_JOINTS].mean(axis=0)
-    if palm_px is not None and np.isfinite(palm_px).all():
-        palm = tuple(np.rint(np.asarray(palm_px) * scale + shift).astype(int))
-        cv2.circle(frame, palm, 5, (30, 32, 35), -1, cv2.LINE_AA)
-        cv2.circle(frame, palm, 3, (255, 250, 240), -1, cv2.LINE_AA)
+def draw_registered(frame, pose, intrinsics, dist, scale, shift, color):
+    xyz = np.vstack((pose['joints_mm'], pose['palm_mm']))
+    uv = cv2.projectPoints(xyz, np.zeros(3), np.zeros(3), np.array(intrinsics),
+                           None if dist is None else np.asarray(dist))[0].reshape(-1, 2)
+    pixels = uv * scale + shift
+    skeleton(frame, pixels[:-1], color)
+    cv2.circle(frame, tuple(np.rint(pixels[-1]).astype(int)), 5, color, -1, cv2.LINE_AA)
+
+
+def camera_diagnostics(result):
+    method = result.get('placement_method')
+    fit = result['methods'].get(method, {})
+    pose = result.get('pose_estimate') or fit
+    held = result.get('held_pose_estimate') or result.get('held_stereo_pose')
+    timing = result.get('host_timing_ms', {})
+    half = timing.get('phone_clock_half_rtt')
+    warning = ''
+    if not fit:
+        reasons = {f.get('reason') for f in result['methods'].values()}
+        if 'no_right_hand' in reasons:
+            warning = 'No right hand detected'
+        elif held:
+            warning = 'Stereo lost · holding last depth'
+        else:
+            warning = 'Stereo depth unavailable'
+    elif fit['confidence']['position'] != 'supported':
+        warning = 'Limited stereo support'
+    if result.get('workspace_calibration', {}).get('stage') == 'ready' and 'T_workspace_from_camera_mm' not in result:
+        warning = 'Waiting for phone motion'
+    return dict(sequence=result['sequence'], warning=warning,
+                palm_depth_mm=pose['palm_mm'][2] if pose else None,
+                held_depth_mm=held['palm_mm'][2] if held and not fit else None,
+                mean_error_mm=fit.get('diagnostics', {}).get('mean_surface_error_mm'),
+                usb_rtt_ms=2 * half if half is not None else None,
+                capture_to_pose_ms=(timing['track_end'] - timing['capture']
+                                    if 'capture' in timing and 'track_end' in timing else None))
+
+
+def camera_image(result, state, rgb, hand, crop, disparities, intrinsics, dist, *, show_disparity=False):
+    frame, scale, shift = wide_image(rgb)
+    if hand is not None:
+        skeleton(frame, np.asarray(hand['joints2d']) * scale + shift, (90, 210, 255))
+    method = result.get('placement_method')
+    if method:
+        pose = result.get('pose_estimate') or result['methods'][method]
+        draw_registered(frame, pose, intrinsics, dist, scale, shift, (146, 235, 83))
+    if show_disparity and disparities:
+        name = method or next(iter(disparities))
+        tile = disparity_tile(crop, disparities[name], result['methods'][name])
+        h, w = frame.shape[:2]
+        zoom = min(.32 * h / tile.shape[0], .32 * w / tile.shape[1])
+        tile = cv2.resize(tile, (max(1, round(tile.shape[1]*zoom)), max(1, round(tile.shape[0]*zoom))),
+                          interpolation=cv2.INTER_NEAREST)
+        frame[h-tile.shape[0]:, w-tile.shape[1]:] = tile
     return jpeg_bytes(frame)
 
 
+def disparity_tile(crop, d, fit):
+    valid = crop.mask & np.isfinite(d) & (d > 0)
+    palette = np.zeros_like(d, dtype=np.uint8)
+    if valid.any():
+        disparity_scale = np.percentile(d[valid], 98)
+        palette[valid] = np.clip(255*d[valid]/disparity_scale, 0, 255).astype(np.uint8)
+    tile = cv2.applyColorMap(palette, cv2.COLORMAP_TURBO)
+    tile[~valid] = (22,22,22)
+    for point in fit.get('diagnostics', {}).get('accepted_crop_xy', ()):
+        cv2.circle(tile, tuple(point), 1, (255,255,255), -1)
+    # The wide camera can lie to the right of its partner; numerically positive
+    # disparity then requires a 180-degree rectified image. Show native roll here.
+    axis = crop.rig.rot[0]
+    turns = round(np.arctan2(axis[1], axis[0]) / (np.pi / 2))
+    return np.ascontiguousarray(np.rot90(tile, k=-turns))
+
+
 def preview_image(result, rgb, hand, crop, disparities, intrinsics, dist):
-    frame, scale, _ = wide_image(rgb)
+    frame, scale, shift = wide_image(rgb)
     width = frame.shape[1]
     if hand is not None:
         skeleton(frame, np.asarray(hand['joints2d']) * scale, (90, 210, 255))
@@ -256,32 +276,14 @@ def preview_image(result, rgb, hand, crop, disparities, intrinsics, dist):
         if fit['valid']:
             pose = result.get('pose_estimate', fit) if name == result.get('placement_method') else fit
             palm = np.asarray(pose['palm_mm'])
-            xyz = np.vstack((pose['joints_mm'], palm))
-            uv = cv2.projectPoints(xyz, np.zeros(3), np.zeros(3), np.array(intrinsics),
-                                   None if dist is None else np.asarray(dist))[0].reshape(-1, 2)
-            skeleton(frame, uv[:-1] * scale, color)
-            cv2.circle(frame, tuple(np.rint(uv[-1]*scale).astype(int)), 6, color, -1)
+            draw_registered(frame, pose, intrinsics, dist, scale, shift, color)
             text = 'XYZ  ' + '  '.join(f'{v:.0f}' for v in palm) + ' mm'
             if fit['confidence']['position'] != 'supported':
                 text += ' (weak stereo)'
         label(frame, f'{name}: {text}', 52+index*25)
         if name not in disparities:
             continue
-        d = disparities[name]
-        valid = crop.mask & np.isfinite(d) & (d > 0)
-        palette = np.zeros_like(d, dtype=np.uint8)
-        if valid.any():
-            disparity_scale = np.percentile(d[valid], 98)
-            palette[valid] = np.clip(255*d[valid]/disparity_scale, 0, 255).astype(np.uint8)
-        tile = cv2.applyColorMap(palette, cv2.COLORMAP_TURBO)
-        tile[~valid] = (22,22,22)
-        for point in fit.get('diagnostics', {}).get('accepted_crop_xy', ()):
-            cv2.circle(tile, tuple(point), 1, (255,255,255), -1)
-        # The wide camera can lie to the right of its partner; numerically positive
-        # disparity then requires a 180-degree rectified image. Show native roll here.
-        axis = crop.rig.rot[0]
-        turns = round(np.arctan2(axis[1], axis[0]) / (np.pi / 2))
-        tile = np.ascontiguousarray(np.rot90(tile, k=-turns))
+        tile = disparity_tile(crop, disparities[name], fit)
         # Retain the crop's aspect ratio. All panels have the same height.
         h = frame.shape[0]
         factor = min(h / tile.shape[0], width / tile.shape[1])
@@ -311,12 +313,19 @@ class Preview:
                     except (ValueError, UnicodeDecodeError) as error:
                         return self.send_error(400, str(error))
                     return self.reply(200, 'application/json', json.dumps(settings).encode())
-                if self.path != '/calibration/start':
+                if self.path not in ('/calibration/start', '/calibration/cancel', '/calibration/capture'):
                     return self.send_error(404)
                 origin = self.headers.get('Origin')
                 if origin is not None and origin != 'http://' + self.headers.get('Host', ''):
                     return self.send_error(403)
-                return self.reply(200, 'application/json', json.dumps(calibration.start()).encode())
+                if self.path == '/calibration/capture':
+                    try:
+                        state = calibration.capture(self.headers.get('X-Capture-Stage'))
+                    except ValueError as error:
+                        return self.reply(409, 'text/plain', str(error).encode())
+                    return self.reply(200, 'application/json', json.dumps(state).encode())
+                state = calibration.start() if self.path == '/calibration/start' else calibration.cancel()
+                return self.reply(200, 'application/json', json.dumps(state).encode())
 
             def do_GET(self):
                 url = urlsplit(self.path)
@@ -324,8 +333,6 @@ class Preview:
                     settings, _ = filter_settings.snapshot()
                     return self.reply(200, 'application/json', json.dumps(
                         dict(settings=settings, parameters=PARAMETERS)).encode())
-                if url.path == '/calibrate':
-                    return self.reply(200, 'text/html', Path(__file__).with_name('calibrate.html').read_bytes())
                 if url.path == '/playground/clock':
                     return self.reply(200, 'application/json', json.dumps(perf_counter() * 1000).encode())
                 if url.path == '/playground/arm-targets':
@@ -346,24 +353,29 @@ class Preview:
                             lambda: preview.etag != self.headers.get('If-None-Match'), timeout=3)
                     display, pose, result, hand = preview.latest
                     published = preview.published
+                    fit_rate = preview.fit_rate
                     etag = preview.etag
                 code = 200
-                if url.path == '/calibration/frame.jpg':
+                if url.path in ('/camera.jpg', '/calibration/frame.jpg'):
                     state = calibration.snapshot()
                     captured = result.get('workspace_calibration', {}) if result else {}
                     body = b''
-                    if not display or state['generation'] != captured.get('generation'):
+                    diagnostics = None
+                    stale = url.path == '/camera.jpg' and perf_counter() * 1000 - published > 1500
+                    if not display or stale or state['generation'] != captured.get('generation'):
                         code = 204
                     else:
                         state = captured
                         if self.headers.get('If-None-Match') == etag:
                             code = 304
+                        elif url.path == '/camera.jpg':
+                            body = camera_image(result, state, *display, show_disparity=url.query == 'disparity')
+                            diagnostics = camera_diagnostics(result)
+                            diagnostics.update(incoming_camera_fps=result.get('incoming_camera_fps'), fit_control_hz=fit_rate)
                         else:
-                            body = calibration_image(display[0], state, hand)
-                    return self.reply(code, 'image/jpeg', body, etag, state)
-                if self.path == '/':
-                    body, kind = PAGE, 'text/html'
-                elif self.path == '/pose.json':
+                            body = jpeg_bytes(wide_image(display[0])[0])
+                    return self.reply(code, 'image/jpeg', body, etag, state, diagnostics)
+                if self.path == '/pose.json':
                     body, kind = pose, 'application/json'
                 elif self.path == '/frame.jpg':
                     kind = 'image/jpeg'
@@ -411,7 +423,7 @@ class Preview:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-            def reply(self, code, kind, body, etag=None, calibration_state=None):
+            def reply(self, code, kind, body, etag=None, calibration_state=None, diagnostics=None):
                 self.send_response(code)
                 self.send_header('Content-Type', kind)
                 self.send_header('Cache-Control','no-store')
@@ -419,6 +431,8 @@ class Preview:
                     self.send_header('ETag', etag)
                 if calibration_state is not None:
                     self.send_header('X-Calibration', json.dumps(calibration_state, allow_nan=False))
+                if diagnostics is not None:
+                    self.send_header('X-Tracking', json.dumps(diagnostics, allow_nan=False))
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 try:
@@ -443,6 +457,16 @@ class Preview:
             self.version += 1
             self.latest = (display, pose, result, hand)
             self.published = perf_counter() * 1000
+            if result is None:
+                self.fit_events = EventRate()
+                self.fit_rate = self.last_sequence = None
+            else:
+                sequence = result['sequence']
+                if self.last_sequence is not None and sequence < self.last_sequence:
+                    self.fit_events = EventRate()
+                fresh = sequence != self.last_sequence and arm_target(result, self.published)['status'] == 'tracking'
+                self.fit_rate = self.fit_events.observe(self.published / 1000, fresh)
+                self.last_sequence = sequence
             self.changed.notify_all()
 
     def clear(self):

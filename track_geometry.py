@@ -562,6 +562,7 @@ def fit_pose(crop, disparity):
                              "weighted_inlier_fraction": float(good_fraction),
                              "tiles": cells, "spread_mm": spread.tolist(),
                              "regions": [REGIONS[i] for i in np.flatnonzero(np.bincount(crop.surface_region[y[good], x[good]]))],
+                             "mean_surface_error_mm": float(np.mean(surface_error)),
                              "median_surface_error_mm": float(np.median(surface_error)),
                              "median_disparity_residual_px": float(np.median(disparity_error)),
                              "median_reprojection_residual_px": median_reproj,

@@ -30,7 +30,9 @@ class OneEuroTests(unittest.TestCase):
         model = SimpleNamespace(bone_parents=[-1,0,1,2,0,4,5,0,7,8,0,10,11,0,13,14],
                                 skin_weights=np.eye(16)[np.zeros(len(vertices), dtype=int)])
         settings, _ = f.settings.snapshot()
-        self.assertEqual(set(settings), {'enabled', 'min_cutoff', 'beta'})
+        self.assertEqual(settings, {'enabled': True, 'min_cutoff': .5, 'beta': 2.3})
+        # Exercise fast tracking independently of the preferred startup settings.
+        f.settings.update({'min_cutoff': 5., 'beta': 15.})
         axis = palm_axes(joints)
         for seq, x in enumerate((0., 0., 1000. * .4 / 30)):
             fit = dict(palm_mm=[x, 0., 400.], orientation=axis.tolist(), confidence={'position': 'weak'})
@@ -39,6 +41,22 @@ class OneEuroTests(unittest.TestCase):
         self.assertGreater(result['pose_estimate']['palm_mm'][0], x * .65)
         self.assertLess(result['pose_estimate']['palm_mm'][0], x)
 
+    def test_sustained_motion_follows_more_closely_than_an_isolated_jump(self):
+        # Same sample interval, measurement confidence and filter settings.
+        # Compare matching innovations instead of comparing two different errors.
+        f = OneEuro()
+        f.update(np.zeros(3), 0., .5, 23., .55)
+        step = np.array([.024, 0., 0.])
+        first = f.update(step, .1, .5, 23., .55)[0] / step[0]
+        expected = (2*np.pi*.1) * .55 * (.5 + 23 * (4*np.pi*.1)/(1+4*np.pi*.1) * .24)
+        self.assertAlmostEqual(first, expected / (1+expected))
+        for i in range(2, 12):
+            previous = f.value.copy()
+            response = (f.update(previous + step, i * .1, .5, 23., .55) - previous)[0] / step[0]
+        # The coherent motion's continuous adaptive pole nearly catches the input.
+        self.assertGreater(response, .83)
+        self.assertLessEqual(response, 1.)
+
     def test_each_joint_opens_its_own_cutoff(self):
         fast = OneEuro()
         base = Rotation.identity(2)
@@ -46,6 +64,28 @@ class OneEuroTests(unittest.TestCase):
         sample = Rotation.from_rotvec([[0., 0., .01], [0., 0., 1.]])
         result = fast.update(sample, .02, 1., 2.).magnitude() / sample.magnitude()
         self.assertGreater(result[1], result[0])
+
+    def test_phone_pitch_does_not_move_or_rotate_a_filtered_stationary_hand(self):
+        from test_workspace_calibration import Gesture
+        from track_preview import arm_target
+        g = Gesture()
+        g.hold()
+        g.straight()
+        g.frame(150 * g.forward)
+        g.cal.capture('forward')
+        self.assertEqual(g.cal.stage, 'ready')
+        joints, vertices, faces = example_hand()
+        hand = dict(joints=joints/1000, vertices=vertices/1000, faces=faces,
+                    finger_rotations=np.repeat(np.eye(3)[None], 15, axis=0), root_rotation=np.eye(3))
+        model = SimpleNamespace(bone_parents=[-1,0,1,2,0,4,5,0,7,8,0,10,11,0,13,14],
+                                skin_weights=np.eye(16)[np.zeros(len(vertices), dtype=int)])
+        f = HandPoseFilter()
+        for tilt in (0., 12., -5., 7.):
+            result = g.frame(120 * g.forward, tilt=tilt)
+            f.apply(result, hand, model, g.pts, True)
+            packet = arm_target(result, 0.)
+            np.testing.assert_allclose(packet['position'], [0., 120., 0.], atol=1e-8)
+            np.testing.assert_allclose(packet['orientation'], np.diag([-1, 1, -1]), atol=1e-8)
 
     def test_pose_mesh_hold_raw_switch_and_reacquisition(self):
         f = HandPoseFilter()

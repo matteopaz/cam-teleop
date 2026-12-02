@@ -2,102 +2,92 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#151c20">
   <link rel="icon" href="data:,">
-  <title>Hand playground · CamTeleop</title>
-  <style>
-    :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; color: #e7ebe8;
-      background: #151c20; }
-    * { box-sizing: border-box; }
-    body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(120px, 1fr) auto auto; }
-    header, footer { padding: 14px clamp(16px, 3vw, 42px); display: flex; align-items: center;
-      justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; background: #1a2125; }
-    header { border-bottom: 1px solid #364044; }
-    header div, footer div { display: flex; align-items: baseline; gap: 14px; }
-    h1 { font-size: 18px; margin: 0; font-weight: 550; }
-    .brand, footer, a, #detail { color: #b1bdbd; }
-    .brand { border-right: 1px solid #536064; padding-right: 14px; }
-    a { text-underline-offset: 4px; }
-    main { position: relative; min-height: 0; }
-    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    #notice { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%);
-      text-align: center; width: min(90%, 460px); pointer-events: none; }
-    h2 { font-size: clamp(20px, 3vw, 30px); letter-spacing: -.025em; margin: 0; font-weight: 500; }
-    p { margin: 6px 0 0; }
-    footer { border-top: 1px solid #364044; font-size: 13px; }
-    button { color: #e7ebe8; background: #273136; border: 1px solid #4d5b5e;
-      border-radius: 5px; font: inherit; padding: 5px 12px; cursor: pointer; }
-    button:hover { background: #344249; }
-    #status { color: #e7ebe8; }
-    #status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-      background: #94a1a1; margin-right: 8px; vertical-align: 1px; }
-    #status.live::before { background: #83dbb4; }
-    #depth { font-variant-numeric: tabular-nums; }
-    @media (max-width: 580px) { .brand, .gestures { display: none; } header, footer { padding: 12px; } }
-    #tuning { border-top: 1px solid #364044; background: #1a2125; padding: 8px clamp(16px, 3vw, 42px); }
-    #tuning summary { width: fit-content; cursor: pointer; font-weight: 550; }
-    #filter-controls { max-width: 1000px; padding: 8px 0 4px; }
-    .filter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
-    .filter-actions button { font-size: 12px; }
-    #filter-error { color: #ffb897; }
-    #filter-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px;
-      max-width: 680px; border: 0; margin: 10px 0 0; padding: 0; min-width: 0; }
-    #filter-parameters label { display: grid; grid-template-columns: 1fr auto; align-items: baseline; font-size: 13px; }
-    #filter-parameters output { font-variant-numeric: tabular-nums; color: #b1bdbd; }
-    #filter-parameters input { grid-column: 1 / -1; width: 100%; margin: 4px 0 2px; }
-    #tuning input { accent-color: #83dbb4; }
-    #tuning p { font-size: 12px; color: #b1bdbd; }
-    @media (max-width: 580px) {
-      #filter-controls { max-height: 36dvh; overflow-y: auto; }
-      #filter-parameters { grid-template-columns: 1fr; }
-    }
-  </style>
+  <title>CamTeleop</title>
+  <link rel="stylesheet" href="/playground/console.css">
   <script type="importmap">{"imports":{"three":"/playground/three.module.js"}}</script>
 </head>
 <body>
-  <header>
-    <div><span class="brand">CamTeleop</span><h1>Hand playground</h1></div>
-    <div><a href="/playground/arm">Robot arm</a><a href="/calibrate">Calibrate workspace</a><a href="/">Tracking preview</a></div>
-  </header>
   <main>
-    <canvas aria-label="Three-dimensional view of your fitted right hand"></canvas>
-    <div id="notice" role="status"><h2 id="message">Opening playground…</h2><p id="detail"></p></div>
+    <section id="hand-panel" role="tabpanel" aria-labelledby="hand-tab">
+      <canvas aria-label="Three-dimensional view of your fitted right hand"></canvas>
+    </section>
+    <section id="arm-panel" role="tabpanel" aria-labelledby="arm-tab" hidden>
+      <canvas aria-label="Simulated Franka Panda with four movable blocks on a table"></canvas>
+    </section>
+    <div id="notice" role="status"><h2 id="message">Opening hand view…</h2><p id="detail"></p></div>
   </main>
-  <details id="tuning" open>
-    <summary>One Euro filter</summary>
-    <div id="filter-controls">
-      <div class="filter-actions">
-        <label><input type="checkbox" id="filter-enabled" disabled> Filter hand pose</label>
-        <button type="button" id="filter-defaults" disabled>Reset tuning</button>
-        <span id="filter-error" role="status"></span>
+  <header>
+    <div class="workspace-nav">
+      <h1><span class="mark" aria-hidden="true"></span>CamTeleop</h1>
+      <div role="tablist" aria-label="Workspace view">
+        <button type="button" role="tab" id="hand-tab" aria-controls="hand-panel" aria-selected="true">Hand</button>
+        <button type="button" role="tab" id="arm-tab" aria-controls="arm-panel" aria-selected="false" tabindex="-1">Robot arm</button>
       </div>
-      <fieldset id="filter-parameters" aria-label="Hand filter parameters" disabled>
-        <label for="min_cutoff">Minimum cutoff <output id="cutoff-value" for="min_cutoff"></output>
-          <input id="min_cutoff" type="range" step="0.1">
-        </label>
-        <label for="beta">Speed response <output id="beta-value" for="beta"></output>
-          <input id="beta" type="range" step="0.1">
-        </label>
-      </fieldset>
-      <p>Lower the cutoff for a steadier hold. Raise the speed response for faster motion.</p>
     </div>
-  </details>
+    <div class="toolbar">
+      <details id="tuning">
+        <summary>Tuning</summary>
+        <div class="menu">
+          <div class="section-head"><h2>Hand filter</h2><button type="button" id="filter-defaults" disabled>Reset</button></div>
+          <label><input type="checkbox" id="filter-enabled" disabled> Filter hand pose</label>
+          <fieldset id="filter-parameters" disabled aria-label="One Euro filter parameters">
+            <label class="range" for="min_cutoff">Minimum cutoff <output id="cutoff-value" for="min_cutoff"></output></label>
+            <input id="min_cutoff" type="range">
+            <label class="range" for="beta">Speed response <output id="beta-value" for="beta"></output></label>
+            <input id="beta" type="range">
+          </fieldset>
+          <div id="filter-error" role="status"></div>
+          <fieldset><legend>Display</legend>
+            <label><input type="checkbox" id="disparity"> Show stereo disparity</label>
+          </fieldset>
+          <section id="arm-controls" hidden></section>
+        </div>
+      </details>
+      <button type="button" id="calibrate" aria-keyshortcuts="c" title="Start workspace calibration (C)">Calibrate <kbd>C</kbd></button>
+      <button type="button" id="leave-calibration" aria-keyshortcuts="Escape" hidden>Back to workspace <kbd>Esc</kbd></button>
+    </div>
+  </header>
+  <aside aria-label="Tracking monitor">
+    <figure>
+      <img id="feed" alt="Mirrored wide camera with detected and fitted hand skeletons" hidden>
+      <span id="waiting">Waiting for camera</span>
+      <figcaption><span class="camera-name">Wide camera</span><span id="depth" title="Palm depth from the wide camera"></span></figcaption>
+    </figure>
+    <section class="terminal" aria-label="Live diagnostics">
+      <p id="calibration-result" role="status" hidden></p>
+      <dl>
+        <dt title="Stereo pairs received and decoded in the last second">Camera FPS</dt><dd id="camera-fps">—</dd>
+        <dt title="Fresh fitted pose targets published for control in the last second">Fit control rate</dt><dd id="control-rate">—</dd>
+        <dt title="Mean 3D distance from fitted surface samples to their stereo observations in this frame">Avg fit error</dt><dd id="fit">—</dd>
+        <dt title="Phone to Mac clock probe round trip">USB round trip</dt><dd id="rtt">—</dd>
+        <dt title="Elapsed time from camera capture to completion of pose estimation">Capture → pose</dt><dd id="latency">—</dd>
+        <dt title="Elevation of the wide camera above the workspace horizontal">Camera pitch</dt><dd id="pitch">—</dd>
+      </dl>
+      <p id="warning" role="status" hidden></p>
+    </section>
+    <div id="workspace-control" title="Workspace travel per meter of hand travel, equal on all three axes">
+      <label class="range" for="workspaceGain">Hand position gain <output for="workspaceGain"></output></label>
+      <input type="range" id="workspaceGain">
+    </div>
+    <section id="arm-tools" aria-label="Arm and tabletop controls" hidden>
+      <div class="table-tools"><div>
+        <button type="button" id="gripper" aria-keyshortcuts="Space G" disabled>Close gripper</button>
+        <button type="button" id="reset-blocks" disabled>Reset blocks</button>
+      </div><p>Drag a block to lift it. Release to drop.</p></div>
+    </section>
+    <section id="guide" aria-label="Calibration guidance" hidden>
+      <div class="section-head"><h2 id="step"></h2><span id="step-count"></span></div>
+      <p id="instruction"></p><p id="readings"></p><button type="button" id="capture" aria-keyshortcuts="Space">Capture pose <kbd>Space</kbd></button>
+      <p id="retry" role="status" hidden></p>
+    </section>
+  </aside>
   <footer>
-    <div><span id="status">Starting MuJoCo</span><span id="depth"></span></div>
-    <div><span class="gestures">Drag to orbit · Scroll to zoom</span><button type="button" id="reset">Reset view</button></div>
+    <span id="status" role="status">Starting renderer</span><span id="metrics"></span><span id="profile-tools"></span>
+    <button type="button" id="reset" title="Restore the home viewpoint">Reset view</button>
   </footer>
-  <script type="module">
-    import('/playground/filter-controls.js').then(ui => ui.startFilterControls()).catch(() => {
-      document.querySelector('#filter-error').textContent = 'Filter controls unavailable. Reload to reconnect.';
-    });
-    import('/playground/app.js').then(app => app.start()).catch(error => {
-      document.querySelector('#notice').hidden = false;
-      document.querySelector('#message').textContent = 'Couldn’t open playground';
-      document.querySelector('#detail').textContent = error.message;
-      document.querySelector('#status').textContent = 'Playground unavailable';
-      console.error(error);
-    });
-  </script>
+  <script type="module" src="/playground/monitor.js"></script>
 </body>
 </html>

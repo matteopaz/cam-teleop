@@ -63,7 +63,7 @@ export async function startProfile() {
   const holder = document.createElement('span');
   const save = document.createElement('button');
   save.textContent = 'Save profile';
-  document.querySelector('footer div').append(holder, save);
+  document.querySelector('#profile-tools').append(holder, save);
   const records = new Map();
   if (PerformanceObserver.supportedEntryTypes.includes('element')) {
     new PerformanceObserver(list => {

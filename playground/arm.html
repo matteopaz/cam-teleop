@@ -1,49 +1,11 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" href="data:,"><title>Robot arm · CamTeleop</title>
-  <script type="importmap">{"imports":{"three":"/playground/three.module.js"}}</script>
-  <style>
-    :root {color-scheme:dark; font:15px/1.45 system-ui,sans-serif; background:#151c20; color:#e7ebe8; accent-color:#83dbb4}
-    * {box-sizing:border-box} body {margin:0; height:100dvh; display:grid; grid-template-rows:auto 1fr}
-    header {display:flex; justify-content:space-between; align-items:center; padding:13px 24px; border-bottom:1px solid #364044; gap:10px; flex-wrap:wrap}
-    h1 {font-size:18px; margin:0; font-weight:600} header span {color:#a5b6b6; font-weight:450; margin-right:14px}
-    a {color:#b8c8c6; text-underline-offset:3px} main {min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 310px}
-    main>section {min-width:0; min-height:0; position:relative} canvas {display:block; width:100%; height:100%; touch-action:none}
-    aside {overflow:auto; background:#1a2226; border-left:1px solid #364044; padding:16px 20px}
-    h2,legend {font-size:15px; font-weight:600; margin:0} fieldset {border:0; border-top:1px solid #364044; padding:10px 0 2px; margin:18px 0 0}
-    legend {padding:0 8px 0 0} label.range {display:flex; justify-content:space-between; font-size:13px}
-    output,#metrics {font-variant-numeric:tabular-nums} label output {color:#b2c5c1}
-    input[type=range] {width:100%; margin:4px 0 12px} button,select {font:inherit; font-size:13px; background:#263237; border:1px solid #506064; border-radius:5px; padding:5px 9px; color:inherit}
-    button {cursor:pointer} .actions {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px}
-    .readout {position:absolute; left:16px; bottom:14px; padding:8px 12px; background:#151c20ed; border-radius:5px; pointer-events:none}
-    #status {color:#91dfbb} #metrics,p {font-size:12px; color:#b5c2c2; margin:4px 0}
-    @media(max-width:700px) {body {height:auto} main {grid-template-columns:1fr} main>section {height:48dvh} aside {border-left:0} header {padding:10px 14px}}
-  </style>
-</head>
-<body>
-  <header><h1><span>CamTeleop</span>Robot arm</h1><a href="/playground">Hand playground</a></header>
-  <main>
-    <section><canvas aria-label="Simulated KUKA iiwa and target frame"></canvas>
-      <div class="readout"><strong id="status" role="status">Loading arm…</strong><div id="metrics"></div></div>
-    </section>
-    <aside>
-      <h2>KUKA iiwa 14</h2>
-      <div class="actions"><label>Target <select id="source"><option value="hand">Tracked hand</option><option value="reach">Test reach</option></select></label><button id="reset-arm">Reset arm</button></div>
-      <p id="hint">Move your palm to move the target. Drag the view to orbit.</p>
-      <fieldset><legend>Differential IK</legend>
-        <label><input id="strict" type="checkbox" checked> Prioritize tracking</label>
-        <p>Use spare joint motion to improve posture. Switch off to trade tracking accuracy for manipulability.</p>
-      </fieldset>
-      <div id="sliders"></div>
-      <button id="defaults">Reset tuning</button>
-    </aside>
-  </main>
-  <script type="module">
-    import('/playground/arm-view.js').then(m => m.start()).catch(error => {
-      document.querySelector('#status').textContent = error.message; console.error(error);
-    });
-  </script>
-</body>
-</html>
+<aside>
+  <h2>Franka Emika Panda</h2>
+  <div class="actions"><label>Target <select id="source"><option value="hand">Tracked hand</option><option value="reach">Test reach</option></select></label><button id="recenter" aria-keyshortcuts="R" title="Servo the arm to its home joint angles (R)">Recenter (R)</button><button id="reset-arm">Reset arm</button></div>
+  <p id="hint">Move your palm to move the target. Drag the view to orbit.</p>
+  <fieldset><legend>Differential IK</legend>
+    <label><input id="strict" type="checkbox" checked> Prioritize tracking</label>
+    <p>Use spare joint motion to improve posture. Switch off to trade tracking accuracy for manipulability.</p>
+  </fieldset>
+  <div id="sliders"></div>
+  <button id="defaults">Reset tuning</button>
+</aside>

@@ -104,11 +104,26 @@ class NV12View:
         self.shape = (*y.shape, 3)
 
     def rgb(self):
-        packed = np.concatenate((self.y, self.uv.reshape(self.y.shape[0] // 2, -1)), axis=0)
+        return self._color(self.y, self.uv, 'rgb24')
+
+    def preview_bgr(self, size):
+        """Convert only the pixels needed by the camera monitor."""
+        import cv2
+        width, height = size
+        if width % 2 or height % 2:
+            return cv2.resize(self._color(self.y, self.uv, 'bgr24'), size)
+        if self.y.shape == (height, width):
+            return self._color(self.y, self.uv, 'bgr24')
+        y = cv2.resize(self.y, size)
+        uv = cv2.resize(self.uv, (width // 2, height // 2))
+        return self._color(y, uv, 'bgr24')
+
+    def _color(self, y, uv, pixel_format):
+        packed = np.concatenate((y, uv.reshape(y.shape[0] // 2, -1)), axis=0)
         frame = av.VideoFrame.from_numpy_buffer(packed, format='nv12')
         source_range = {0x34323066: 'JPEG', 0x34323076: 'MPEG'}[self.fmt]
         return av.video.reformatter.VideoReformatter().reformat(
-            frame, format='rgb24', src_colorspace='ITU709', src_color_range=source_range,
+            frame, format=pixel_format, src_colorspace='ITU709', src_color_range=source_range,
             dst_color_range='JPEG').to_ndarray()
 
 

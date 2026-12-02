@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import av
+import cv2
 import numpy as np
 
 from track_io import nv12_views, replay, rgb_views, sample_rgb
@@ -45,6 +46,17 @@ class TrackingInputTests(unittest.TestCase):
             sample_rgb(src, np.float32([[1, 0, 4], [0, 1, 2]]), dest)
             np.testing.assert_allclose(dest, src.rgb()[2:10, 4:12], atol=2)
             self.assertTrue(np.shares_memory(src.y, y))
+
+    def test_monitor_resize_preserves_color_order_and_range(self):
+        for fmt in (0x34323066, 0x34323076):
+            view = dict(width=32, height=24, strides=[40, 40], planeRows=[24, 12], format=fmt)
+            y = np.tile(np.arange(40, dtype=np.uint8) * 3 + 45, (24, 1))
+            uv = np.tile(np.uint8([150, 170]), (12, 20))
+            src = nv12_views({'views': [view, view]}, [y, uv] * 2)[0]
+            for size in ((16, 12), (15, 11), (32, 24)):
+                with self.subTest(fmt=fmt, size=size):
+                    expected = cv2.resize(src.rgb()[:, :, ::-1], size)
+                    np.testing.assert_allclose(src.preview_bgr(size), expected, atol=2)
 
     def test_recorded_h264_reference_frames(self):
         w, h = 128, 96

@@ -14,6 +14,22 @@ from urllib.parse import urlsplit
 from receive import pair_parts, usb
 
 
+class EventRate:
+    """Count events in the preceding second, after a full observation window."""
+    def __init__(self):
+        self.events = deque()
+        self.start = None
+
+    def observe(self, now, event=True):
+        if self.start is None:
+            self.start = now
+        while self.events and self.events[0] <= now - 1:
+            self.events.popleft()
+        if event:
+            self.events.append(now)
+        return len(self.events) if now - self.start >= 1 else None
+
+
 class LatestPair:
     def __init__(self):
         self.condition = threading.Condition()
@@ -131,6 +147,7 @@ def receive(latest, serial, stop):
         try:
             with usb(serial) as stream:
                 clock = CaptureClock()
+                arrivals = EventRate()
                 while not stop.is_set():
                     clock.probe(stream)
                     meta, _, planes = pair_parts(stream)
@@ -141,7 +158,9 @@ def receive(latest, serial, stop):
                         _, planes = decoder.unpack(meta, planes)
                     else:
                         planes = list(planes)
-                    timing['pair_ready'] = time.perf_counter() * 1000
+                    ready = time.perf_counter()
+                    meta['incoming_camera_fps'] = arrivals.observe(ready)
+                    timing['pair_ready'] = ready * 1000
                     meta['host_timing_ms'] = timing
                     header = json.dumps(meta, separators=(',', ':')).encode()
                     latest.publish((struct.pack(">I", len(header)), header, *planes))

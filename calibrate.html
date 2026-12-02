@@ -16,7 +16,7 @@
     figure { margin: 0; }
     .camera { aspect-ratio: 16/9; background: #080d0f; border: 1px solid #344146; border-radius: .6rem; overflow: hidden; display: grid; place-items: center; }
     .camera > * { grid-area: 1/1; }
-    img { width: 100%; height: 100%; object-fit: contain; }
+    #feed { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }
     figcaption { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: .6rem; }
     figcaption, #step, #hint, #waiting { color: #a6b9b5; }
     #step { font-size: .85rem; }
@@ -36,8 +36,8 @@
   <header><strong>CamTeleop</strong><nav><a href="/">Tracking preview</a><a href="/playground">Hand playground</a></nav></header>
   <main>
     <figure>
-      <div class="camera"><img id="feed" alt="Wide camera with target reticle and tracked palm marker" hidden><span id="waiting">Waiting for a camera frame…</span></div>
-      <figcaption><span>Wide camera</span><output id="reading"></output></figcaption>
+      <div class="camera"><img id="feed" alt="Mirrored wide-camera view with target reticle and tracked palm marker" hidden><span id="waiting">Waiting for a camera frame…</span></div>
+      <figcaption><span>Mirrored wide camera</span><output id="reading"></output></figcaption>
     </figure>
     <section aria-labelledby="title">
       <div id="step"></div><h1 id="title">Workspace calibration</h1>

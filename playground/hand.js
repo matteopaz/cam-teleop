@@ -4,7 +4,7 @@ function vertexCount(vertices) {
 }
 
 function writeWorldPositions(vertices, positions, frame) {
-  if (frame === 'calibrated_workspace') {
+  if (frame === 'calibrated_workspace' || frame === 'stroke_preview' || frame === 'gravity_aligned') {
     const values = ArrayBuffer.isView(vertices) ? vertices : vertices.flat();
     for (let i = 0; i < values.length; i++) positions[i] = values[i] / 1000;
     return;
@@ -23,6 +23,40 @@ function writeWorldPositions(vertices, positions, frame) {
     positions[3 * i + 1] = z / 1000;
     positions[3 * i + 2] = -y / 1000;
   }
+}
+
+// Shift the whole surface by the extra palm travel. Finger motion stays at its measured scale.
+export function placeHand(positions, packet, gain, previous) {
+  const {frame, generation} = packet;
+  const located = packet.placement !== 'unlocated';
+  const sameFrame = previous && previous.frame === frame && previous.generation === generation;
+  const continuous = located && previous?.located && sameFrame;
+  let palm = [0, 0, 0];
+  if (packet.palm_mm) {
+    writeWorldPositions([packet.palm_mm], palm, frame);
+  } else if (continuous && packet.placement === 'held') {
+    palm = previous.palm;
+  } else {
+    // Already-running preview servers can still send the mesh without its palm center.
+    for (let i = 0; i < positions.length; i += 3) {
+      palm[0] += positions[i];
+      palm[1] += positions[i + 1];
+      palm[2] += positions[i + 2];
+    }
+    for (let axis = 0; axis < 3; axis++) palm[axis] /= positions.length / 3;
+  }
+  const offset = sameFrame ? previous.offset : [0, 0, 0];
+  if (continuous) {
+    for (let axis = 0; axis < 3; axis++) offset[axis] += (gain - 1) * (palm[axis] - previous.palm[axis]);
+  }
+  if (located) {
+    for (let i = 0; i < positions.length; i += 3) {
+      positions[i] += offset[0];
+      positions[i + 1] += offset[1];
+      positions[i + 2] += offset[2];
+    }
+  }
+  return {palm, frame, generation, located, offset};
 }
 
 export class FittedHand {

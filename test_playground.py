@@ -5,10 +5,22 @@ import unittest
 import numpy as np
 
 from track_geometry import palm_axes
-from track_preview import arm_target, mesh_frame, playground_pose
+from track_preview import arm_target, camera_diagnostics, mesh_frame, playground_pose
 
 
 class PlaygroundPoseTests(unittest.TestCase):
+    def test_monitor_distinguishes_held_depth_and_unavailable_measurements(self):
+        result = dict(sequence=2, methods={'classical': {'valid': False, 'reason': 'no_stereo_points'}})
+        info = camera_diagnostics(result)
+        for field in ('mean_error_mm', 'palm_depth_mm', 'held_depth_mm', 'usb_rtt_ms', 'capture_to_pose_ms'):
+            self.assertIsNone(info[field])
+        result['held_stereo_pose'] = dict(palm_mm=[0., 0., 503.])
+        info = camera_diagnostics(result)
+        self.assertIn('holding', info['warning'])
+        self.assertEqual(info['held_depth_mm'], 503.)
+        self.assertIsNone(info['palm_depth_mm'])
+        self.assertIsNone(info['mean_error_mm'])
+
     def test_arm_target_uses_measured_filtered_pose_and_capture_clock(self):
         axes = np.eye(3).tolist()
         raw = dict(confidence={'position': 'supported'}, palm_mm=[1, 2, 3], orientation=axes)
@@ -22,8 +34,9 @@ class PlaygroundPoseTests(unittest.TestCase):
         self.assertEqual(arm_target(result, 200.)['position'], [7, 8, 9])
         del filtered['workspace']
         self.assertEqual(arm_target(result, 200.)['status'], 'no_pitch')
+        filtered['workspace'] = dict(palm_mm=[7, 8, 9], orientation=axes)
         filtered['confidence']['position'] = 'weak'
-        self.assertEqual(arm_target(result, 200.)['status'], 'weak')
+        self.assertEqual(arm_target(result, 200.)['confidence'], 'weak')
         self.assertEqual(arm_target({'held_pose_estimate': raw}, 200.)['status'], 'waiting')
 
     def test_preview_uses_valid_registration_without_requiring_mesh_logging(self):

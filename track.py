@@ -19,7 +19,7 @@ from stereo_backends import StereoMatcher
 from track_geometry import Rectification, StereoRegion, filter_hand_disparity, fit_pose, registered_vertices_mm
 from track_io import NV12View, live, nv12_views, replay, rgb_views
 from viewer import prioritize_video_thread
-from workspace_calibration import WorkspaceCalibration
+from workspace_calibration import WorkspaceCalibration, held_pose
 
 WIDE = 'AVCaptureDeviceTypeBuiltInWideAngleCamera'
 
@@ -85,6 +85,8 @@ class Tracker:
                       frame='native_wide_camera', units='mm', wide_index=wide,
                       skeleton=self.hand.name, calibration='measured_distortion' if self.distortion
                       else 'factory_intrinsics_extrinsics', methods={})
+        if 'incoming_camera_fps' in meta:
+            result['incoming_camera_fps'] = meta['incoming_camera_fps']
         timing = result['timing_ms'] = {'rgb': elapsed(start)}
         for field in ('encodeMs', 'decodeMs', 'captureToPacketMs', 'captureToPairMs', 'senderQueueMs',
                       'recorded_capture_to_pair_ready_ms'):
@@ -212,11 +214,7 @@ class Tracker:
             result['placement_method'] = method
         self.workspace.update(meta, result, wide_distortion, pts)
         if available:
-            fit = fits[method]
-            self.last_stereo_pose = {'palm_mm': fit['palm_mm'], 'orientation': fit['orientation'],
-                                     'sequence': result['sequence']}
-            if 'workspace' in fit:
-                self.last_stereo_pose['workspace'] = {k: fit['workspace'][k] for k in ('palm_mm', 'orientation')}
+            self.last_stereo_pose = held_pose(result, fits[method])
         elif hand is None:
             self.last_stereo_pose = None
         elif self.last_stereo_pose is not None:

@@ -5,13 +5,13 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from track_geometry import PALM_JOINTS, palm_axes
-from workspace_calibration import transform_fit
+from workspace_calibration import held_pose, transform_fit
 
 
 # Express translation in units of 10 cm so its speed has a comparable scale
 # to joint rotation in radians. Both use the same cutoff and speed response.
 POSITION_UNIT_M = .10
-PARAMETERS = {'min_cutoff': (5., .1, 30.), 'beta': (15., 0., 60.)}
+PARAMETERS = {'min_cutoff': (.5, .01, 240.), 'beta': (2.3, 0., 600.)}
 
 # OpenPose joint indices in the MANO skinning matrix's bone order.
 BONE_JOINTS = np.array([0, 5, 6, 7, 9, 10, 11, 17, 18, 19, 13, 14, 15, 1, 2, 3])
@@ -57,16 +57,32 @@ class OneEuro:
         if not 0. < dt < .5:
             self.value = sample
             self.velocity = np.zeros_like(sample.as_rotvec() if rotation else sample)
+            self.speed = np.zeros_like(self.velocity[..., :1])
             return sample
         # Spatial rotation error and its velocity share the fixed parent coordinate axes.
         delta = (sample * self.value.inv()).as_rotvec() if rotation else sample - self.value
         rate = 2. * np.pi * dt
         derivative_rate = 2. * rate  # Fixed 2 Hz derivative cutoff.
-        self.velocity += derivative_rate / (1. + derivative_rate) * (delta / dt - self.velocity)
-        # Confidence reduces bandwidth. Scaling the correction itself would
-        # cap the fraction of motion followed on every frame, even at high speed.
-        gain = rate * trust * (cutoff + beta * np.linalg.norm(self.velocity, axis=-1, keepdims=True))
-        step = gain / (1. + gain) * delta
+        derivative_alpha = derivative_rate / (1. + derivative_rate)
+        velocity = delta / dt
+        speed = np.linalg.norm(velocity, axis=-1, keepdims=True)
+        self.speed += derivative_alpha * (speed - self.speed)
+        # Compare the previous motion direction with this innovation. A first
+        # spike or a reversal does not earn the faster coherent-motion response.
+        dot = np.sum(self.velocity * velocity, axis=-1, keepdims=True)
+        denom = self.speed * speed
+        coherence = np.clip(np.divide(dot, denom, out=np.zeros_like(denom), where=denom > 0.), 0., 1.)
+        self.velocity += derivative_alpha * (velocity - self.velocity)
+        directed_speed = np.linalg.norm(self.velocity, axis=-1, keepdims=True)
+        base = rate * trust * cutoff
+        adaptive = rate * trust * beta * directed_speed
+        gain = base + adaptive
+        alpha = gain / (1. + gain)
+        # At sparse frame rates backward Euler lags deliberate motion even
+        # with a high adaptive cutoff. Use the exact speed-dependent decay for
+        # coherent motion, retaining the original pole for fixed-cutoff tuning.
+        moving_alpha = 1. - np.exp(-adaptive) / (1. + base)
+        step = (alpha + coherence**2 * (moving_alpha - alpha)) * delta
         self.value = Rotation.from_rotvec(step) * self.value if rotation else self.value + step
         return self.value
 
@@ -105,7 +121,7 @@ class HandPoseFilter:
 
     def reset(self):
         self.palm, self.wrist, self.fingers = OneEuro(), OneEuro(), OneEuro()
-        self.held = None
+        self.held = self.palm_frame = None
 
     def apply(self, result, hand, model, t, include_mesh):
         settings, generation = self.settings.snapshot()
@@ -145,10 +161,24 @@ class HandPoseFilter:
             level = fit['confidence'].get(channel, fit['confidence']['position'])
             return {'supported': 1., 'model_dependent': .8, 'weak': .55}[level]
 
-        palm = self.palm.update(np.asarray(fit['palm_mm']) / 1000., t,
+        # Smooth successive exposures about the fixed stereo midpoint. Averaging
+        # native camera coordinates across a change of tilt creates a false rise.
+        level = result.get('T_level_from_camera_mm')
+        palm_frame = (level is not None, result.get('workspace_calibration', {}).get('generation'))
+        if self.palm_frame != palm_frame:
+            self.palm, self.wrist = OneEuro(), OneEuro()
+            self.palm_frame = palm_frame
+        palm, axes = np.asarray(fit['palm_mm']), np.asarray(fit['orientation'])
+        if level is not None:
+            level = np.asarray(level)
+            rotation, shift = level[:3, :3], level[:3, 3]
+            palm, axes = rotation @ palm + shift, rotation @ axes
+        palm = self.palm.update(palm / 1000., t,
                                 settings['min_cutoff'], settings['beta'] / POSITION_UNIT_M, trust('position')) * 1000.
-        axes = self.wrist.update(Rotation.from_matrix(fit['orientation']), t,
+        axes = self.wrist.update(Rotation.from_matrix(axes), t,
                                  settings['min_cutoff'], settings['beta'], trust('orientation')).as_matrix()
+        if level is not None:
+            palm, axes = rotation.T @ (palm - shift), rotation.T @ axes
         correction = axes @ palm_axes(hand['joints']).T
         center = hand['joints'][PALM_JOINTS].mean(axis=0)
         def place(points):
@@ -157,9 +187,8 @@ class HandPoseFilter:
                     confidence=fit['confidence'], joints_mm=place(hand['joints']))
         if include_mesh:
             pose['vertices_mm'] = place(hand['vertices'])
-        self.held = dict(palm_mm=pose['palm_mm'], orientation=pose['orientation'], sequence=result['sequence'])
         if 'T_workspace_from_camera_mm' in result:
             pose['workspace'] = transform_fit(pose, np.asarray(result['T_workspace_from_camera_mm']))
-            self.held['workspace'] = {k: pose['workspace'][k] for k in ('palm_mm', 'orientation')}
+        self.held = held_pose(result, pose)
         result['pose_estimate'] = pose
         return hand

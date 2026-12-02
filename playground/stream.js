@@ -1,7 +1,7 @@
 // Each connection starts with its own topology. Keep only the last complete
 // pose in each network read when a backgrounded tab resumes.
-export async function* meshStream(url) {
-  const response = await fetch(url, {cache: 'no-store'});
+export async function* meshStream(url, signal) {
+  const response = await fetch(url, {cache: 'no-store', signal});
   if (!response.ok || !response.body) throw new Error('Tracker unavailable');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

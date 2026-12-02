@@ -32,22 +32,35 @@ export async function startFilterControls() {
     }
   }
 
+  // Logarithmic spacing keeps the strongest smoothing settings easy to select.
+  // Zero is a separate speed-response stop for a fixed cutoff at all speeds.
+  const scales = {};
   function show(key, number) {
-    const isCutoff = key === 'min_cutoff';
     const input = document.getElementById(key);
+    const isCutoff = key === 'min_cutoff';
     const output = document.getElementById(isCutoff ? 'cutoff-value' : 'beta-value');
-    input.value = number;
-    output.value = Number(number).toFixed(1) + (isCutoff ? ' Hz' : '');
+    const {low, high, first} = scales[key];
+    const position = number > 0 ? first + (1000 - first) * Math.log(number / low) / Math.log(high / low) : 0;
+    input.value = Math.round(position);
+    output.value = number + (isCutoff ? ' Hz' : '');
+    input.setAttribute('aria-valuetext', output.value);
   }
   for (const key of ['min_cutoff', 'beta']) {
     const input = document.getElementById(key);
-    const [, min, max] = parameters[key];
-    input.min = min;
-    input.max = max;
+    const [, min, high] = parameters[key];
+    const first = min === 0 ? 1 : 0;
+    const low = first ? .01 : min;
+    scales[key] = {low, high, first};
+    input.min = 0;
+    input.max = 1000;
+    input.step = 1;
     show(key, settings[key]);
     input.addEventListener('input', () => {
-      show(key, input.valueAsNumber);
-      save({[key]: input.valueAsNumber});
+      const position = input.valueAsNumber;
+      const raw = position < first ? 0 : low * (high / low) ** ((position - first) / (1000 - first));
+      const number = Math.min(high, Number(raw.toPrecision(4)));
+      show(key, number);
+      save({[key]: number});
     });
   }
 

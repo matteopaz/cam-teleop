@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {OrbitControls} from './OrbitControls.js';
-import loadMujoco from './mujoco.js';
-import {FittedHand} from './hand.js';
-import {meshStream} from './stream.js';
+import {FittedHand, placeHand} from './hand.js';
+
+import {addTabletop, tabletopWorld, syncMeshes} from './arm-view.js';
+import {defaults, workspaceToPanda} from './diff-ik.js';
 
 const states = {
   waiting: ['Waiting for tracking', 'Waiting for a camera frame', ''],
@@ -12,14 +13,13 @@ const states = {
   disconnected: ['Disconnected', 'Waiting for the tracker', 'Reconnecting automatically.'],
   tracking: ['Tracking', '', ''],
   weak_stereo: ['Weak stereo fit', '', ''],
-  held: ['Last stereo placement', '', ''],
-  unlocated: ['Waiting for stereo depth', '', ''],
-  outside: ['Tracking', 'Hand outside the view', 'Move your hand closer to the physical camera or zoom out.'],
+  held: ['Holding last depth', '', ''],
+  unlocated: ['Display anchor · 400 mm', '', ''],
+  outside: ['Tracking', 'Hand outside the view', 'Use Reset view to center the hand.'],
 };
 
-export async function start() {
-  const mj = await loadMujoco();
-  const canvas = document.querySelector('canvas');
+export async function start(mj, canvas, workspaceGain) {
+  let active = false;
   const context = canvas.getContext('webgl2', {alpha: false, antialias: true});
   const renderer = new THREE.WebGLRenderer({canvas, context});
   const scene = new THREE.Scene();
@@ -28,7 +28,7 @@ export async function start() {
 
   const camera = new THREE.PerspectiveCamera(65, 1, 0.003, 6);
   camera.up.set(0, 0, 1);
-  // The wide lens is the world origin, looking along +Y. Look back along -Y.
+  // Start facing the hand until its gesture defines the workspace viewpoint.
   camera.position.set(0, 0.60, 0);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 0.40, 0);
@@ -38,7 +38,7 @@ export async function start() {
 
   const grid = new THREE.GridHelper(3, 60, 0x526363, 0x354448);
   grid.rotation.x = Math.PI / 2;
-  grid.position.z = -0.18;
+  grid.position.z = -.44;
   scene.add(grid);
   const axes = new THREE.AxesHelper(.10);
   axes.visible = false;
@@ -56,7 +56,7 @@ export async function start() {
   const surface = new THREE.Mesh(new THREE.BufferGeometry(), skin);
   surface.visible = false;
   scene.add(surface);
-  let hand;
+  let hand, placement;
   let state = 'waiting';
   let workspaceView = false;
   const frustum = new THREE.Frustum();
@@ -65,10 +65,48 @@ export async function start() {
   const message = document.querySelector('#message');
   const detail = document.querySelector('#detail');
   const status = document.querySelector('#status');
-  const depth = document.querySelector('#depth');
+  let needsHome = true;
+  let manualView = false;
+  controls.addEventListener('start', () => { manualView = true; });
 
+  const world = await tabletopWorld(mj);
+  const bench = new THREE.Group();
+  bench.quaternion.copy(workspaceToPanda).invert();
+  scene.add(bench);
+  const meshes = [];
+  const tabletop = addTabletop(bench, world, meshes, canvas, camera, controls);
+  const benchCenter = new THREE.Vector3(0, .4, -.12);
+  const modelCenter = new THREE.Vector3(.53, 0, .32).applyQuaternion(bench.quaternion);
+  const handToBench = new THREE.Matrix4(), contact = new THREE.Vector3();
+  bench.position.copy(benchCenter).sub(modelCenter);
+  let benchFrame, lastTick, lastContact = -Infinity;
+
+  function home() {
+    controls.target.copy(benchCenter);
+    if (surface.visible) controls.target.lerp(surface.geometry.boundingSphere.center, .3);
+    const distance = .85 / Math.min(1, camera.aspect);
+    camera.position.copy(controls.target).addScaledVector(
+      new THREE.Vector3(.32, workspaceView ? -.84 : .84, .7).normalize(), distance);
+    controls.update();
+    controls.saveState();
+  }
+  home();
+
+  function parkHand() {
+    for (let i = 2; i < world.data.mocap_pos.length; i += 3) world.data.mocap_pos[i] = -3;
+  }
+  function animate(now) {
+    if (!active) return;
+    if (now - lastContact > 250) parkHand();
+    tabletop.pull();
+    world.step(null, defaults, Math.min(.035, Math.max(0, now - lastTick) / 1000));
+    lastTick = now;
+    syncMeshes(world.data, meshes);
+    render();
+  }
   function render() {
-    // Preserve the fixed home view and permit manual inspection at any measured depth.
+    if (!active) return;
+    // Keep the full orbit and the observed hand inside the far clip plane.
     const bounds = surface.visible && surface.geometry.boundingSphere;
     const far = Math.max(6, camera.position.length() + 4,
       bounds ? camera.position.distanceTo(bounds.center) + bounds.radius + 1 : 0);
@@ -82,17 +120,20 @@ export async function start() {
     const outside = surface.visible && surface.geometry.boundingBox && !frustum.intersectsBox(surface.geometry.boundingBox);
     const [label] = states[state];
     const [, title, hint] = states[outside ? 'outside' : state];
-    status.textContent = label;
+    if (status.textContent !== label) status.textContent = label;
     status.classList.toggle('live', surface.visible);
     notice.hidden = !title;
-    message.textContent = title;
-    detail.textContent = hint;
+    if (message.textContent !== title) message.textContent = title;
+    if (detail.textContent !== hint) detail.textContent = hint;
     renderer.render(scene, camera);
     renderer.getContext().flush();
   }
 
   controls.addEventListener('change', render);
-  document.querySelector('#reset').addEventListener('click', () => controls.reset());
+  function resetView() {
+    manualView = false;
+    home();
+  }
   new ResizeObserver(() => {
     const {width, height} = canvas.getBoundingClientRect();
     if (!width || !height) return;
@@ -100,27 +141,25 @@ export async function start() {
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    if (!manualView) home();
     render();
   }).observe(canvas);
 
   function display(packet) {
     surface.visible = packet.status === 'tracking';
     state = surface.visible && packet.placement && packet.placement !== 'stereo' ? packet.placement : packet.status;
-    const depthLabel = state === 'unlocated' ? 'Display anchor' : state === 'held' ? 'Last depth' : 'Palm depth';
-    depth.textContent = surface.visible ? `${depthLabel} ${Math.round(packet.palm_depth_mm)} mm` : '';
     if (surface.visible) {
-      const calibrated = packet.frame === 'calibrated_workspace';
-      if (calibrated !== workspaceView) {
-        workspaceView = calibrated;
-        axes.visible = calibrated;
-        camera.position.set(0, calibrated ? -.48 : .60, calibrated ? .22 : 0);
-        controls.target.set(0, calibrated ? 0 : .40, 0);
-        controls.update();
-        controls.saveState();
+      const gestureFrame = packet.frame === 'calibrated_workspace' || packet.frame === 'stroke_preview';
+      if (gestureFrame !== workspaceView) {
+        workspaceView = gestureFrame;
+        axes.visible = gestureFrame;
+        needsHome = true;
+        manualView = false;
       }
       const vertices = packet.vertices_mm;
       if (!hand?.matches(vertices, packet.triangles)) {
         hand?.dispose();
+        placement = null;
         hand = new FittedHand(mj, vertices, packet.triangles, packet.frame);
         surface.geometry.dispose();
         surface.geometry = new THREE.BufferGeometry();
@@ -130,10 +169,35 @@ export async function start() {
       }
       const positions = surface.geometry.getAttribute('position');
       positions.array.set(hand.pose(vertices, packet.frame));
+      placement = placeHand(positions.array, packet, workspaceGain.valueAsNumber, placement);
       positions.needsUpdate = true;
       surface.geometry.computeVertexNormals();
       surface.geometry.computeBoundingBox();
       surface.geometry.computeBoundingSphere();
+      const frame = packet.frame + '/' + (packet.generation ?? '');
+      if (benchFrame !== frame) {
+        benchFrame = frame;
+        benchCenter.copy(surface.geometry.boundingSphere.center);
+        benchCenter.z -= .12;
+        bench.position.copy(benchCenter).sub(modelCenter);
+        grid.position.z = bench.position.z;
+      }
+      if (packet.placement === 'stereo') {
+        bench.updateWorldMatrix(true, false);
+        handToBench.copy(bench.matrixWorld).invert();
+        const samples = world.data.mocap_pos;
+        for (let i = 0; i < samples.length / 3; i++) {
+          const v = Math.floor(i * positions.count / (samples.length / 3)) * 3;
+          contact.fromArray(positions.array, v).applyMatrix4(handToBench).toArray(samples, 3 * i);
+        }
+        lastContact = performance.now();
+      } else parkHand();
+      if (needsHome || (!manualView && !frustum.intersectsBox(surface.geometry.boundingBox))) home();
+      needsHome = false;
+    } else {
+      parkHand();
+      if (placement) placement.located = false;
+      needsHome = !manualView;
     }
     render();
   }
@@ -141,16 +205,22 @@ export async function start() {
   const profiler = new URLSearchParams(location.search).has('profile')
     ? await (await import('./profile.js')).startProfile() : null;
   const endpoint = profiler ? '/playground/stream?profile' : '/playground/stream';
-  for (;;) {
-    try {
-      for await (const packet of meshStream(endpoint)) {
-        const received = performance.now();
-        display(packet);
-        profiler?.(packet, received, surface.visible && notice.hidden);
-      }
-    } catch {
-      display({status: 'disconnected'});
-      await new Promise(resolve => setTimeout(resolve, 300));
-    }
-  }
+  return {
+    endpoint, resetView,
+    resetBlocks() { tabletop.release(); world.resetBlocks(); },
+    setActive(value) {
+      active = value;
+      tabletop.release();
+      parkHand();
+      lastTick = performance.now();
+      renderer.setAnimationLoop(active ? animate : null);
+      if (active) display({status: 'waiting'});
+    },
+    observe(packet) {
+      const received = performance.now();
+      display(packet);
+      profiler?.(packet, received, surface.visible && notice.hidden);
+    },
+    disconnected() { display({status: 'disconnected'}); },
+  };
 }

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from numba import njit
 import numpy as np
 
 
@@ -46,20 +47,31 @@ def build(weights, height):
                 raise
 
 
+@njit(cache=True, nogil=True)
+def _pack_input(rgb, lookup, planar):
+    """Write normalized half-float bit patterns directly into the Core ML input."""
+    for y in range(rgb.shape[0]):
+        for x in range(rgb.shape[1]):
+            for channel in range(3):
+                planar[channel, y, x] = lookup[rgb[y, x, channel]]
+
+
 def _load_worker(paths, shared):
     import coremltools as ct
     from viewer import prioritize_video_thread
-    global _models, _crop, _normalize
+    global _models, _crop, _normalize, _inputs
     prioritize_video_thread()
     _models = {height: ct.models.MLModel(str(path), compute_units=ct.ComputeUnit.CPU_AND_NE)
                for height, path in paths.items()}
     _crop = np.frombuffer(shared, np.uint8).reshape(512, 512, 3)
-    _normalize = (np.arange(256, dtype=np.float32) / 255.).astype(np.float16)
+    _normalize = (np.arange(256, dtype=np.float32) / 255.).astype(np.float16).view(np.uint16)
+    _inputs = {height: np.empty((1, 3, height, 512), np.float16) for height in paths}
 
 
 def _detect(shape, height):
     from hand_model import _right_detection
-    inputs = _normalize[_crop[:height].transpose(2, 0, 1)][None]
+    inputs = _inputs[height]
+    _pack_input(_crop[:height], _normalize, inputs[0].view(np.uint16))
     raw = _models[height].predict({"rgb": inputs})["prediction"]
     return _right_detection(raw, shape, height)
 
