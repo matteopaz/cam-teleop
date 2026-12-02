@@ -1,0 +1,14 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+A1 = {isa = PBXProject; buildConfigurationList = B1; compatibilityVersion = "Xcode 14.0"; mainGroup = G1; targets = (T1); };
+G1 = {isa = PBXGroup; children = (F1,F2); sourceTree = "<group>"; };
+F1 = {isa = PBXFileReference; path = main.m; sourceTree = "<group>"; lastKnownFileType = sourcecode.c.objc; };
+F2 = {isa = PBXFileReference; path = CamTeleop.app; sourceTree = BUILT_PRODUCTS_DIR; explicitFileType = wrapper.application; };
+C1 = {isa = PBXBuildFile; fileRef = F1; };
+S1 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C1); runOnlyForDeploymentPostprocessing = 0; };
+T1 = {isa = PBXNativeTarget; name = CamTeleop; productName = CamTeleop; productReference = F2; productType = "com.apple.product-type.application"; buildConfigurationList = B2; buildPhases = (S1); buildRules = (); dependencies = (); };
+B1 = {isa = XCConfigurationList; buildConfigurations = (D1); defaultConfigurationName = Release; };
+B2 = {isa = XCConfigurationList; buildConfigurations = (D2); defaultConfigurationName = Release; };
+D1 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; }; };
+D2 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = CamTeleop; PRODUCT_BUNDLE_IDENTIFIER = com.matteopaz.camteleop; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "Stream a calibrated rear stereo pair to your Mac."; INFOPLIST_KEY_UILaunchScreen_Generation = YES; TARGETED_DEVICE_FAMILY = 1; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; }; };
+}; rootObject = A1; }
