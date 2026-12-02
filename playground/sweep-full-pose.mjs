@@ -80,9 +80,12 @@ function trial(arm,mj,c,s){
 }
 const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
 const refine=process.argv.includes("--refine");
+const pooled=process.argv.includes("--pooled");
 if(!isMainThread){
   const mj=await load(),arm=new ArmIK(mj,loadPandaModel(mj,gunzipSync(readFileSync(new URL('./panda/panda.mjb.gz',import.meta.url)))));
-  const sets=refine?{search:buildCases(arm,mj,41791,12),validation:buildCases(arm,mj,18257,30),audit:buildCases(arm,mj,65749,48)}:{train:buildCases(arm,mj,79193,12),test:buildCases(arm,mj,19567,24)};
+  // Cycle the speed assignment independently of motion kind across distinct pose pairs.
+  const stratified=(seed,count)=>buildCases(arm,mj,seed,count).filter((c,index)=>index%7===c.id%7);
+  const sets=pooled?{search:stratified(314109,126),audit:buildCases(arm,mj,80221,72)}:refine?{search:buildCases(arm,mj,41791,12),validation:buildCases(arm,mj,18257,30),audit:buildCases(arm,mj,65749,48)}:{train:buildCases(arm,mj,79193,12),test:buildCases(arm,mj,19567,24)};
   parentPort.on('message',({id,set,s})=>{
     const rows=sets[set].map(c=>({...trial(arm,mj,c,s),kind:c.kind,speed:c.speed,id:c.id,turnDegrees:c.start.orientation.angleTo(c.end.orientation)*180/Math.PI,length:c.start.position.distanceTo(c.end.position)}));
     parentPort.postMessage({id,s,rows,fail:rows.filter(r=>r.settle===null).length,mean:avg(rows.map(r=>r.ise))});
@@ -94,7 +97,37 @@ if(!isMainThread){
     await Promise.all(workers.map(async w=>{while(next<settings.length){const id=next++;const result=await new Promise((resolve,reject)=>{w.once('message',resolve);w.once('error',reject);w.postMessage({id,s:settings[id],set});});w.removeAllListeners('error');results[id]=result;}}));
     return results;
   }
-  if(refine){
+  if(pooled){
+    const prior=JSON.parse(readFileSync(new URL('./pose-refinement-results.json',import.meta.url)));
+    const initial=[baseline,prior.selected,prior.audit[1].s];
+    const rank=(a,b)=>a.fail-b.fail||a.mean-b.mean;
+    const evaluated=new Map();
+    const compact=({s,fail,mean})=>({s,fail,mean});
+    async function assess(items){
+      const choices=new Map(items.map(s=>[JSON.stringify(s),s]));
+      const fresh=[...choices].filter(([key])=>!evaluated.has(key)).map(([,s])=>s);
+      for(const r of await batch(fresh,'search'))evaluated.set(JSON.stringify(r.s),compact(r));
+      return [...evaluated.values()].sort(rank)[0];
+    }
+    let best=await assess(initial);
+    const offsets={positionGain:5,rotationGain:5,rotationScale:.12,damping:.04,posture:.012,speed:.35,acceleration:.12,workspaceGain:.035,feedforward:.22,rate:35,timeout:150};
+    for(const scale of [1,1,.5,.25,.125]){
+      const items=[{...best.s,strict:!best.s.strict}];
+      for(const [key,delta] of Object.entries(offsets)){
+        const [, ,min,max,step]=parameters[key];
+        for(const sign of [-1,1]){
+          const index=Math.round((best.s[key]+sign*delta*scale-min)/step);
+          items.push({...best.s,[key]:Number(Math.max(min,Math.min(max,min+index*step)).toFixed(6))});
+        }
+      }
+      best=await assess(items);
+      console.log('Pooled search',evaluated.size,best.fail,best.mean);
+    }
+    const audit=await batch([baseline,prior.selected,prior.audit[1].s,best.s],'audit');
+    writeFileSync(new URL('./pose-pooled-results.json',import.meta.url),JSON.stringify({history:[...evaluated.values()].sort(rank),selected:best.s,audit}));
+    console.log('Pooled winner',best.s,'fresh audit',audit.map(r=>[r.fail,r.mean]));
+    await Promise.all(workers.map(w=>w.terminate()));
+  }else   if(refine){
     const old=JSON.parse(readFileSync(new URL('./pose-sweep-results.json',import.meta.url))).winner;
     const random=rng(93017);
     const rank=(a,b)=>a.fail-b.fail || a.mean-b.mean;
