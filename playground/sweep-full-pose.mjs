@@ -9,19 +9,32 @@ const speeds = [.1,.25,.5,1,2,4,'step'];
 const baseline = {...defaults, strict:true};
 const previous = {...baseline, positionGain:30, rotationGain:0, rotationScale:.08, damping:.22, speed:1.6, feedforward:0};
 function rng(seed) {return () => ((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);}
-function buildCases(arm,mj,seed,count){
+function buildCases(arm,mj,seed,count,checkContacts=false){
+  function clearOfContact(){
+    for(let i=0;i<arm.data.ncon;i++){
+      const c=arm.data.contact.get(i);
+      if(c.dist>=0)continue;
+      const robotContact=[c.geom1,c.geom2].some(g=>{
+        const name=mj.mj_id2name(arm.model,mj.mjtObj.mjOBJ_BODY.value,arm.model.geom_bodyid[g]);
+        return /^(link[0-7]|hand|left_finger|right_finger)$/.test(name);
+      });
+      if(robotContact)return false;
+    }
+    return true;
+  }
   const random=rng(seed), cases=[];
   function fk(q){arm.data.qpos.set(q);mj.mj_forward(arm.model,arm.data);return arm.pose();}
   for(let i=0;i<count;i++){
     arm.reset();
     const q=Array.from(arm.data.qpos.slice(0,7),(a,j)=>a+(random()-.5)*[1.4,.65,.85,.7,.75,.65,1][j]);
     const start=fk(q), shortest=[.055,.105,.16,.22][i%4];
+    if(checkContacts && !clearOfContact()){i--;continue;}
     let end;
     for(let attempt=0;attempt<2000;attempt++){
       const next=q.map(a=>a+(random()-.5)*1.1);
       if(next.some((a,j)=>a<arm.model.jnt_range[2*j]+.03||a>arm.model.jnt_range[2*j+1]-.03))continue;
       const trial=fk(next),len=start.position.distanceTo(trial.position);
-      if(len>=shortest&&len<shortest+.05&&trial.position.z>.18&&start.position.z>.15){end=trial;break;}
+      if(len>=shortest&&len<shortest+.05&&trial.position.z>.18&&start.position.z>.15&&(!checkContacts||clearOfContact())){end=trial;break;}
     }
     if(!end)throw Error('No eligible transition '+i);
     const kind=i%6===4?'turn':i%6===5?'translation':'coupled';
@@ -84,8 +97,8 @@ const pooled=process.argv.includes("--pooled");
 if(!isMainThread){
   const mj=await load(),arm=new ArmIK(mj,loadPandaModel(mj,gunzipSync(readFileSync(new URL('./panda/panda.mjb.gz',import.meta.url)))));
   // Cycle the speed assignment independently of motion kind across distinct pose pairs.
-  const stratified=(seed,count)=>buildCases(arm,mj,seed,count).filter((c,index)=>index%7===c.id%7);
-  const sets=pooled?{search:stratified(314109,126),audit:buildCases(arm,mj,80221,72)}:refine?{search:buildCases(arm,mj,41791,12),validation:buildCases(arm,mj,18257,30),audit:buildCases(arm,mj,65749,48)}:{train:buildCases(arm,mj,79193,12),test:buildCases(arm,mj,19567,24)};
+  const stratified=(seed,count)=>buildCases(arm,mj,seed,count,true).filter((c,index)=>index%7===c.id%7);
+  const sets=pooled?{search:stratified(314109,126),audit:buildCases(arm,mj,80221,72,true)}:refine?{search:buildCases(arm,mj,41791,12),validation:buildCases(arm,mj,18257,30),audit:buildCases(arm,mj,65749,48)}:{train:buildCases(arm,mj,79193,12),test:buildCases(arm,mj,19567,24)};
   parentPort.on('message',({id,set,s})=>{
     const rows=sets[set].map(c=>({...trial(arm,mj,c,s),kind:c.kind,speed:c.speed,id:c.id,turnDegrees:c.start.orientation.angleTo(c.end.orientation)*180/Math.PI,length:c.start.position.distanceTo(c.end.position)}));
     parentPort.postMessage({id,s,rows,fail:rows.filter(r=>r.settle===null).length,mean:avg(rows.map(r=>r.ise))});
