@@ -10,5 +10,5 @@ T1 = {isa = PBXNativeTarget; name = CamTeleop; productName = CamTeleop; productR
 B1 = {isa = XCConfigurationList; buildConfigurations = (D1); defaultConfigurationName = Release; };
 B2 = {isa = XCConfigurationList; buildConfigurations = (D2); defaultConfigurationName = Release; };
 D1 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; }; };
-D2 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = CamTeleop; PRODUCT_BUNDLE_IDENTIFIER = com.matteopaz.camteleop; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "Stream a calibrated rear stereo pair to your Mac."; INFOPLIST_KEY_UILaunchScreen_Generation = YES; TARGETED_DEVICE_FAMILY = 1; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; }; };
+D2 = {isa = XCBuildConfiguration; name = Release; buildSettings = {DEVELOPMENT_TEAM = N7L5D7G52Q; CODE_SIGN_STYLE = Automatic; PRODUCT_NAME = CamTeleop; PRODUCT_BUNDLE_IDENTIFIER = com.matteopaz.camteleop; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "Stream a calibrated rear stereo pair to your Mac."; INFOPLIST_KEY_UILaunchScreen_Generation = YES; TARGETED_DEVICE_FAMILY = 1; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; }; };
 }; rootObject = A1; }
